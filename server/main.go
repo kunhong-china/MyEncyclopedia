@@ -46,7 +46,7 @@ func main() {
 
 	server := NewServer(ollamaEndpoint, ollamaModel)
 	scheduler := NewScheduler()
-	
+
 	// Start the background cron job
 	scheduler.StartDailyCron(server.ollamaClient)
 

@@ -1,196 +1,190 @@
+"""Jarvis thin client: wake word -> STT -> WebSocket -> streaming TTS.
+
+Heavy dependencies (openwakeword, faster-whisper, PyAudio, edge-tts,
+websockets) are imported lazily inside the methods that need them, so
+`jarvis_core` and its tests run without any audio hardware installed.
+"""
+
 import asyncio
-import json
-import sys
 import os
 import subprocess
-from websockets import connect
-from websockets.exceptions import WebSocketException
-from openwakeword.model import Model
-import whisper
-import edge_tts
-import pyaudio
-import wave
-import numpy as np
-from dotenv import load_dotenv
+import sys
+import time
 
-# Load environment variables
-load_dotenv()
+from jarvis_core import (
+    ClientConfig,
+    SentenceBuffer,
+    encode_prompt,
+    parse_config,
+    parse_message,
+    player_commands,
+    transcribe_frames,
+    wake_word_detected,
+)
 
-# Configuration
-SERVER_URL = os.getenv("JARVIS_SERVER_URL", "ws://localhost:8080/ws")
-WAKE_WORD = os.getenv("WAKE_WORD", "jarvis")
-STT_MODEL_SIZE = os.getenv("STT_MODEL_SIZE", "base")
-RECORDING_DURATION = int(os.getenv("RECORDING_DURATION", "5"))
-RECONNECT_DELAY = int(os.getenv("RECONNECT_DELAY", "5"))
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ImportError:  # pragma: no cover - dotenv is in requirements.txt
+    pass
+
+CONFIG: ClientConfig = parse_config(os.environ)
+
 
 class JarvisClient:
-    def __init__(self):
-        print("Initializing Jarvis Client...")
-        
-        # Initialize Wake Word Model
-        self.oww_model = Model(wakeword_models=[WAKE_WORD])
-        
-        # Initialize Whisper STT
-        print(f"Loading Whisper {STT_MODEL_SIZE} model...")
-        self.stt_model = whisper.load_model(STT_MODEL_SIZE)
-        
-        # Audio Setup - Improved for Linux Mint compatibility
-        try:
-            self.p = pyaudio.PyAudio()
-            # Try to find a working audio input device
-            input_device_index = None
-            for i in range(self.p.get_device_count()):
-                dev_info = self.p.get_device_info_by_index(i)
-                if (dev_info['maxInputChannels'] > 0 and 
-                    'audio' in dev_info['name'].lower() or 
-                    'input' in dev_info['name'].lower()):
-                    input_device_index = i
-                    break
-            
-            # If no specific input device found, use default (index 0)
-            if input_device_index is None:
-                input_device_index = 0
-                
-            self.stream = self.p.open(format=pyaudio.paInt16,
-                                    channels=1,
-                                    rate=16000,
-                                    input=True,
-                                    frames_per_buffer=1280,
-                                    input_device_index=input_device_index)
-            print(f"Using audio input device: {self.p.get_device_info_by_index(input_device_index)['name']}")
-            
-        except Exception as e:
-            print(f"Error setting up audio: {e}")
-            raise
+    def __init__(self, config=CONFIG):
+        self.config = config
+        self._init_models()
+        self._init_audio()
+
+    def _init_models(self):
+        from faster_whisper import WhisperModel
+        from openwakeword.model import Model
+
+        print(f"Loading wake-word model '{self.config.wake_word}'...")
+        self.oww_model = Model(wakeword_models=[self.config.wake_word])
+        print(f"Loading Whisper '{self.config.stt_model_size}' model...")
+        self.stt_model = WhisperModel(self.config.stt_model_size, device="cpu", compute_type="int8")
+
+    def _init_audio(self):
+        import pyaudio
+
+        self.p = pyaudio.PyAudio()
+        index = 0
+        for i in range(self.p.get_device_count()):
+            info = self.p.get_device_info_by_index(i)
+            if info["maxInputChannels"] > 0:
+                index = i
+                break
+        self.stream = self.p.open(
+            format=pyaudio.paInt16, channels=1, rate=16000,
+            input=True, frames_per_buffer=1280, input_device_index=index,
+        )
+        print(f"Using audio input device: {self.p.get_device_info_by_index(index)['name']}")
 
     async def text_to_speech(self, text):
-        """Convert text to audio using edge-tts and play it in background."""
-        if not text.strip():
+        if not text or not text.strip():
             return
-            
-        try:
-            communicate = edge_tts.Communicate(text, "en-US-GuyNeural")
-            await communicate.save("output.mp3")
-            
-            # On Linux Mint, we can use different audio players with fallbacks
-            player_commands = [
-                "mpg123 -q output.mp3",
-                "aplay output.mp3",  # Alternative for WAV files, if needed
-                "paplay output.mp3 --device=alsa_output.pci-0000_00_1f.3.analog-stereo"  # PulseAudio with device spec
-            ]
-            
-            # Try each player until one works
-            played = False
-            for cmd in player_commands:
-                try:
-                    result = os.system(f"{cmd} 2>/dev/null")
-                    if result == 0:
-                        played = True
-                        break
-                except Exception as e:
-                    print(f"Failed to play with {cmd}: {e}")
-                    continue
-            
-            if not played:
-                print("Warning: Could not play audio. Please ensure mpg123 or another audio player is installed.")
-                
-        except Exception as e:
-            print(f"Error in text-to-speech conversion: {e}")
+        import edge_tts
 
-    async def listen_and_process(self):
-        print(f"Jarvis is listening... (Wake word: {WAKE_WORD})")
-        
-        # Buffer for audio data to pass to Whisper
-        audio_buffer = []
-        listening_for_prompt = False
-        
-        async with connect(SERVER_URL) as websocket:
-            # Handle the initial greeting/briefing from server if any
+        try:
+            await edge_tts.Communicate(text, "en-US-GuyNeural").save("output.mp3")
+        except Exception as exc:  # pragma: no cover - needs network/service
+            print(f"Error in text-to-speech conversion: {exc}")
+            return
+        for command in player_commands():
             try:
-                greeting = await asyncio.wait_for(websocket.recv(), timeout=2.0)
-                data = json.loads(greeting)
-                if data['type'] == 'response_token':
-                    print(f"Server: {data['content']}")
-                    await self.text_to_speech(data['content'])
+                result = await asyncio.to_thread(
+                    subprocess.run, command, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, timeout=60,
+                )
+                if result.returncode == 0:
+                    return
+            except Exception as exc:
+                print(f"Failed to play with {command}: {exc}")
+        print("Warning: Could not play audio. Please ensure mpg123 or paplay is installed.")
+
+    def _read_chunk(self):
+        # Blocking PyAudio read; run off the event loop in the caller.
+        return self.stream.read(1024)
+
+    async def _record_prompt(self):
+        """Collect PCM frames for RECORDING_DURATION and transcribe them."""
+        frames = []
+        deadline = time.monotonic() + self.config.recording_duration
+        while time.monotonic() < deadline:
+            frames.append(await asyncio.to_thread(self._read_chunk))
+        text = await asyncio.to_thread(
+            transcribe_frames, self.stt_model, frames, 16000
+        )
+        return text.strip()
+
+    async def _collect_response(self, websocket):
+        """Consume response_token messages until response_done (or idle
+        timeout); speak complete sentences as they arrive."""
+        buffer = SentenceBuffer()
+        while True:
+            try:
+                raw = await asyncio.wait_for(websocket.recv(), timeout=self.config.response_idle_timeout)
+            except asyncio.TimeoutError:
+                break
+            data = parse_message(raw)
+            if not data:
+                continue
+            if data.get("type") == "response_done":
+                break
+            if data.get("type") in ("response_token", "response"):
+                print(f"Server: {data.get('content', '')}", end="", flush=True)
+                for sentence in buffer.feed(data.get("content", "")):
+                    await self.text_to_speech(sentence)
+        tail = buffer.flush()
+        if tail:
+            await self.text_to_speech(tail)
+
+    async def _session(self):
+        from websockets import connect
+
+        print(f"Jarvis is listening... (Wake word: {self.config.wake_word})")
+        async with connect(self.config.server_url) as websocket:
+            # Optional cached briefing pushed on connect.
+            try:
+                data = parse_message(await asyncio.wait_for(websocket.recv(), timeout=2.0))
+                if data and data.get("type") in ("response_token", "system_info"):
+                    print(f"Server: {data.get('content', '')}")
+                    await self.text_to_speech(data.get("content", ""))
             except asyncio.TimeoutError:
                 pass
 
             while True:
-                try:
-                    # Listen for wake word
-                    wake_word_detected = False
-                    
-                    # Get audio data from microphone
-                    audio_data = self.stream.read(1024)
-                    audio_buffer.append(audio_data)
-                    
-                    # Convert to numpy array (necessary for openwakeword or speech processing)
-                    audio_np = np.frombuffer(audio_data, dtype=np.int16)
-                    
-                    # Wake word detection
-                    if not listening_for_prompt:
-                        wake_word_detected = self.oww_model.predict(audio_np)
-                        if wake_word_detected:
-                            print("Wake word detected!")
-                            listening_for_prompt = True
-                            audio_buffer = []  # Reset audio buffer for prompt recording
-                            continue
-                    
-                    # Record prompt when wake word is detected
-                    if listening_for_prompt:
-                        # Here we would normally process the recorded audio
-                        # For simplicity, showing the connection workflow but actual prompt processing logic would go here
-                        
-                        # Send the audio (as text string for demo purposes)
-                        try:
-                            # Simulate sending a message to server
-                            await websocket.send(json.dumps({
-                                "type": "prompt",
-                                "content": "Processing your request..."
-                            }))
-                            
-                            # Receive response from server
-                            while True:
-                                try:
-                                    response = await asyncio.wait_for(websocket.recv(), timeout=10.0)
-                                    data = json.loads(response)
-                                    if data['type'] == 'response':
-                                        print(f"Server: {data['content']}")
-                                        await self.text_to_speech(data['content'])
-                                        # Stop listening after response
-                                        listening_for_prompt = False
-                                        break
-                                    elif data['type'] == 'response_token':
-                                        print(f"System: {data['content']}")
-                                        break
-                                except asyncio.TimeoutError:
-                                    break
-                        except Exception as e:
-                            print(f"Error in communication with server: {e}")
-                            listening_for_prompt = False
-                            
-                        # Reset audio buffer for next prompt
-                        audio_buffer = []
-                        
-                except KeyboardInterrupt:
-                    print("\nJarvis shutdown requested...")
-                    break
-                except WebSocketException as e:
-                    print(f"WebSocket error: {e}. Reconnecting in {RECONNECT_DELAY}s...")
-                    await asyncio.sleep(RECONNECT_DELAY)
-                    # Note: This would need proper reconnect logic in a real implementation
-                    
-            print("\nDone.")
+                chunk = await asyncio.to_thread(self._read_chunk)
+                if wake_word_detected(
+                    self.oww_model.predict(chunk), self.config.wake_word,
+                    self.config.wake_word_threshold,
+                ):
+                    print("Wake word detected!")
+                    prompt = await self._record_prompt()
+                    if not prompt:
+                        print("No speech detected, listening again...")
+                        continue
+                    print(f"You: {prompt}")
+                    await websocket.send(encode_prompt(prompt))
+                    await self._collect_response(websocket)
+
+    async def listen_and_process(self):
+        """Connect, serve prompts, and reconnect (with delay) on failure."""
+        while True:
+            try:
+                await self._session()
+            except KeyboardInterrupt:
+                print("\nJarvis shutdown requested...")
+                break
+            except Exception as exc:
+                print(f"Connection error: {exc}. Reconnecting in {self.config.reconnect_delay}s...")
+                await asyncio.sleep(self.config.reconnect_delay)
+        print("\nDone.")
+
+    def close(self):
+        try:
+            self.stream.stop_stream()
+            self.stream.close()
+            self.p.terminate()
+        except Exception:
+            pass
+
 
 async def main():
+    client = JarvisClient()
     try:
-        client = JarvisClient()
         await client.listen_and_process()
     except KeyboardInterrupt:
         print("\nJarvis shutdown requested...")
-    except Exception as e:
-        print(f"Fatal error: {e}")
+    except Exception as exc:
+        print(f"Fatal error: {exc}")
         sys.exit(1)
+    finally:
+        client.close()
+
 
 if __name__ == "__main__":
     asyncio.run(main())

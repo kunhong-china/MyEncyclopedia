@@ -1,0 +1,164 @@
+"""Pure, dependency-free helpers for the Jarvis client.
+
+Kept separate from main.py so the voice-loop logic (wake-word threshold,
+transcription plumbing, streaming-token buffering) can be unit tested
+without a microphone, openwakeword, faster-whisper, or a network.
+"""
+
+import io
+import json
+import wave
+from dataclasses import dataclass, field
+
+
+@dataclass
+class ClientConfig:
+    server_url: str = "ws://localhost:8080/ws"
+    wake_word: str = "jarvis"
+    wake_word_threshold: float = 0.5
+    stt_model_size: str = "base"
+    recording_duration: float = 5.0
+    reconnect_delay: float = 5.0
+    response_idle_timeout: float = 1.5
+    vad_rms_threshold: float = 500.0
+    vad_max_duration: float = 10.0
+    vad_silence_duration: float = 1.0
+    vision_enabled: bool = False
+
+
+def _as_float(env, key, default):
+    try:
+        return float(env.get(key, default))
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _as_bool(env, key, default=False):
+    value = str(env.get(key, default)).strip().lower()
+    return value in ("1", "true", "yes", "on")
+
+
+def parse_config(env):
+    """Build a ClientConfig from a mapping (e.g. os.environ)."""
+    cfg = ClientConfig(
+        server_url=str(env.get("JARVIS_SERVER_URL", ClientConfig.server_url)),
+        wake_word=str(env.get("WAKE_WORD", ClientConfig.wake_word)),
+        wake_word_threshold=_as_float(env, "WAKE_WORD_THRESHOLD", 0.5),
+        stt_model_size=str(env.get("STT_MODEL_SIZE", ClientConfig.stt_model_size)),
+        recording_duration=_as_float(env, "RECORDING_DURATION", 5.0),
+        reconnect_delay=_as_float(env, "RECONNECT_DELAY", 5.0),
+        response_idle_timeout=_as_float(env, "RESPONSE_IDLE_TIMEOUT", 1.5),
+        vad_rms_threshold=_as_float(env, "VAD_RMS_THRESHOLD", 500.0),
+        vad_max_duration=_as_float(env, "VAD_MAX_DURATION", 10.0),
+        vad_silence_duration=_as_float(env, "VAD_SILENCE_DURATION", 1.0),
+        vision_enabled=_as_bool(env, "VISION_ENABLED", False),
+    )
+    cfg.wake_word_threshold = min(1.0, max(0.0, cfg.wake_word_threshold))
+    cfg.recording_duration = max(0.1, cfg.recording_duration)
+    cfg.reconnect_delay = max(0.0, cfg.reconnect_delay)
+    return cfg
+
+
+def wake_word_detected(predictions, wake_word, threshold):
+    """openwakeword predict() returns {model_name: score}; a non-empty dict
+    is always truthy, so the score must be compared explicitly."""
+    if not isinstance(predictions, dict):
+        return False
+    try:
+        return float(predictions.get(wake_word, 0.0)) >= threshold
+    except (TypeError, ValueError):
+        return False
+
+
+def rms_level(frame_bytes):
+    """RMS amplitude of a little-endian int16 PCM frame (0 for empty data)."""
+    import struct
+    count = len(frame_bytes) // 2
+    if count == 0:
+        return 0.0
+    samples = struct.unpack("<%dh" % count, frame_bytes[: count * 2])
+    return (sum(s * s for s in samples) / count) ** 0.5
+
+
+def pcm_frames_to_wav_bytes(frames, sample_rate=16000):
+    """Join int16 PCM frames and wrap them in a WAV container for Whisper."""
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(sample_rate)
+        for frame in frames:
+            wav.writeframes(frame)
+    return buffer.getvalue()
+
+
+def transcribe_frames(transcriber, frames, sample_rate=16000):
+    """Transcribe PCM frames with a faster-whisper-style model.
+
+    `transcriber` is any object with transcribe(wav_bytes, ...) returning
+    an iterable of segment objects/dicts with a `text` attribute/key.
+    Returns stripped text, or "" when nothing was recorded/said.
+    """
+    if not frames:
+        return ""
+    wav_bytes = pcm_frames_to_wav_bytes(frames, sample_rate)
+    segments, _info = transcriber.transcribe(io.BytesIO(wav_bytes))
+    parts = []
+    for segment in segments:
+        text = getattr(segment, "text", None)
+        if text is None and isinstance(segment, dict):
+            text = segment.get("text", "")
+        if text:
+            parts.append(str(text).strip())
+    return " ".join(parts).strip()
+
+
+def encode_prompt(text):
+    return json.dumps({"type": "prompt", "content": text})
+
+
+def parse_message(raw):
+    """Parse one server message; return None for non-JSON / non-dict input."""
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+class SentenceBuffer:
+    """Accumulate streamed tokens and release only complete sentences,
+    so TTS speaks fluent sentences instead of one token at a time."""
+
+    _TERMINATORS = ".!?"
+
+    def __init__(self):
+        self._pending = ""
+
+    def feed(self, token):
+        self._pending += token
+        ready = []
+        while True:
+            cut = None
+            for i, ch in enumerate(self._pending):
+                if ch in self._TERMINATORS and (i + 1 == len(self._pending) or self._pending[i + 1].isspace()):
+                    cut = i + 1
+                    break
+            if cut is None:
+                break
+            ready.append(self._pending[:cut].strip())
+            self._pending = self._pending[cut:].strip()
+        return [s for s in ready if s]
+
+    def flush(self):
+        text, self._pending = self._pending.strip(), ""
+        return text or None
+
+
+def player_commands():
+    """Audio-player fallbacks as argv lists (never shell strings)."""
+    return [
+        ["mpg123", "-q", "output.mp3"],
+        ["paplay", "output.mp3"],
+        ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", "output.mp3"],
+    ]

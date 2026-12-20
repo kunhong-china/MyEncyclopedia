@@ -9,7 +9,7 @@ only after its tests pass, and each tick lands in its own commit.
 ## Todo
 
 - [x] 1. Cleanup & baseline: `.gitignore`, fix `requirements.txt`, unify model name, remove tracked `__pycache__`, add first tests
-- [ ] 2. Fix the voice loop: `faster-whisper` STT, wake-word threshold, real transcription, streaming-token TTS buffering, real reconnection
+- [x] 2. Fix the voice loop: `faster-whisper` STT, wake-word threshold, real transcription, streaming-token TTS buffering, real reconnection
 - [ ] 3. Server tests & multi-client session isolation
 - [ ] 4. Tools: math + Wikipedia (server-side, no LangChain dependency)
 - [ ] 5. Real news briefing: fetch RSS feeds for the 6 AM scheduler, fall back gracefully
@@ -32,8 +32,30 @@ only after its tests pass, and each tick lands in its own commit.
   `getEnv`, message JSON round-trip, empty initial briefing) and
   `python3 -m py_compile client/main.py`.
 
+
+### 2. Fix the voice loop - done
+
+- Extracted dependency-free logic into `client/jarvis_core.py`
+  (config parsing, wake-word score threshold, PCM->WAV, transcription,
+  prompt encoding, sentence buffering, argv player list) and rewrote
+  `client/main.py` on top of it with lazy heavy imports.
+- STT now actually runs: after wake-word detection the client records
+  for `RECORDING_DURATION` and transcribes with `faster-whisper`
+  (`WhisperModel`), sending the real transcript instead of
+  "Processing your request...".
+- Wake-word detection compares the `predict()` score against
+  `WAKE_WORD_THRESHOLD` instead of testing dict truthiness.
+- Responses accumulate `response_token` messages until the new server
+  `response_done` terminator; complete sentences are spoken via
+  `SentenceBuffer`, and TTS uses `subprocess.run` argv lists (no shell).
+- Connection failures retry in an outer reconnect loop with
+  `RECONNECT_DELAY` instead of a dead comment.
+- Verification: `python3 -m unittest test_jarvis_core` (9 tests) in
+  `client/`, `go vet ./... && go test ./...` in `server/`.
+
 ## Commit log
 
 | # | Task | Tests |
 |---|------|-------|
 | 1 | Cleanup & baseline | `go test ./...` (server), `py_compile` |
+| 2 | Fix the voice loop | `python3 -m unittest test_jarvis_core` (9), `go test ./...` |

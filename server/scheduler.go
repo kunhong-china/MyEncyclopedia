@@ -19,7 +19,7 @@ func NewScheduler() *Scheduler {
 func (s *Scheduler) StartDailyCron(ollamaClient *OllamaClient) {
 	go func() {
 		log.Printf("⏰ Daily briefing scheduler started (triggers at 6:00 AM)")
-		
+
 		for {
 			now := time.Now()
 			// Check if it is exactly 6:00 AM (within a 1-minute window)
@@ -38,7 +38,7 @@ func (s *Scheduler) StartDailyCron(ollamaClient *OllamaClient) {
 func (s *Scheduler) generateBriefing(client *OllamaClient) {
 	now := time.Now()
 	dateStr := now.Format("January 2, 2006")
-	
+
 	prompt := "You are Project Jarvis, a helpful AI assistant. Generate a concise, child-friendly daily briefing for " + dateStr + ". Include one fun science fact, a motivational quote for the day, and a brief weather reminder to check conditions. Keep it under 100 words and format it as a cheerful greeting."
 
 	tokenChan := make(chan string)
@@ -64,7 +64,7 @@ loop:
 	s.mu.Lock()
 	s.lastBriefing = fullResponse
 	s.mu.Unlock()
-	
+
 	log.Printf("✅ Daily briefing cached successfully (%d chars)", len(fullResponse))
 }
 

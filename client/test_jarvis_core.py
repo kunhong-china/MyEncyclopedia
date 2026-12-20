@@ -1,0 +1,90 @@
+import io
+import json
+import struct
+import unittest
+import wave
+
+import jarvis_core as core
+
+
+class FakeSegment:
+    def __init__(self, text):
+        self.text = text
+
+
+class FakeTranscriber:
+    def __init__(self, segments):
+        self.segments = segments
+        self.saw_wav = False
+
+    def transcribe(self, source):
+        self.saw_wav = source.read(4) == b"RIFF"
+        return iter(self.segments), object()
+
+
+def frame(samples):
+    return struct.pack("<%dh" % len(samples), *samples)
+
+
+class ConfigTests(unittest.TestCase):
+    def test_defaults(self):
+        cfg = core.parse_config({})
+        self.assertEqual(cfg.server_url, "ws://localhost:8080/ws")
+        self.assertEqual(cfg.wake_word_threshold, 0.5)
+
+    def test_threshold_clamped_and_bad_values_ignored(self):
+        self.assertEqual(core.parse_config({"WAKE_WORD_THRESHOLD": "2"}).wake_word_threshold, 1.0)
+        self.assertEqual(core.parse_config({"WAKE_WORD_THRESHOLD": "loud"}).wake_word_threshold, 0.5)
+
+
+class WakeWordTests(unittest.TestCase):
+    def test_dict_is_not_always_truthy(self):
+        # Regression: `if predict(...)` fired on any non-empty dict.
+        self.assertFalse(core.wake_word_detected({"jarvis": 0.1}, "jarvis", 0.5))
+        self.assertTrue(core.wake_word_detected({"jarvis": 0.9}, "jarvis", 0.5))
+        self.assertFalse(core.wake_word_detected({}, "jarvis", 0.5))
+        self.assertFalse(core.wake_word_detected(None, "jarvis", 0.5))
+
+
+class AudioTests(unittest.TestCase):
+    def test_rms(self):
+        self.assertEqual(core.rms_level(b""), 0.0)
+        self.assertAlmostEqual(core.rms_level(frame([1000, -1000, 1000, -1000])), 1000.0)
+
+    def test_wav_round_trip(self):
+        data = core.pcm_frames_to_wav_bytes([frame([1, 2, 3]), frame([4])], sample_rate=16000)
+        with wave.open(io.BytesIO(data), "rb") as wav:
+            self.assertEqual((wav.getnchannels(), wav.getsampwidth(), wav.getframerate()), (1, 2, 16000))
+            self.assertEqual(wav.readframes(10), frame([1, 2, 3, 4]))
+
+    def test_transcribe_frames(self):
+        fake = FakeTranscriber([FakeSegment("Hello "), {"text": "there."}])
+        self.assertEqual(core.transcribe_frames(fake, [frame([0, 1])]), "Hello there.")
+        self.assertTrue(fake.saw_wav)
+        self.assertEqual(core.transcribe_frames(fake, []), "")
+
+
+class ProtocolTests(unittest.TestCase):
+    def test_encode_and_parse(self):
+        self.assertEqual(json.loads(core.encode_prompt("hi")), {"type": "prompt", "content": "hi"})
+        self.assertEqual(core.parse_message('{"type":"response_token","content":"x"}')["content"], "x")
+        self.assertIsNone(core.parse_message("not json"))
+        self.assertIsNone(core.parse_message("[1,2]"))
+
+    def test_sentence_buffer_releases_complete_sentences_only(self):
+        buf = core.SentenceBuffer()
+        self.assertEqual(buf.feed("Hello"), [])
+        self.assertEqual(buf.feed(" world. How"), ["Hello world."])
+        self.assertEqual(buf.feed(" are you?"), ["How are you?"])
+        self.assertEqual(buf.feed(" Fine"), [])
+        self.assertEqual(buf.flush(), "Fine")
+        self.assertIsNone(buf.flush())
+
+    def test_players_are_argv_not_shell(self):
+        for cmd in core.player_commands():
+            self.assertIsInstance(cmd, list)
+            self.assertNotIn(";", " ".join(cmd))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -25,7 +25,7 @@ func (s *Server) handleWebSocketWithBriefing(w http.ResponseWriter, r *http.Requ
 	s.clients[conn] = true
 	clientCount := len(s.clients)
 	s.mu.Unlock()
-	
+
 	log.Printf("📊 Active clients: %d", clientCount)
 
 	// Set read/write deadlines to prevent hung connections
@@ -48,7 +48,7 @@ func (s *Server) handleWebSocketWithBriefing(w http.ResponseWriter, r *http.Requ
 	for {
 		// Reset read deadline for each message
 		conn.SetReadDeadline(time.Now().Add(5 * time.Minute))
-		
+
 		var msg Message
 		err := conn.ReadJSON(&msg)
 		if err != nil {
@@ -58,7 +58,7 @@ func (s *Server) handleWebSocketWithBriefing(w http.ResponseWriter, r *http.Requ
 
 		if msg.Type == "prompt" {
 			log.Printf("💬 [%s] Prompt: %s", clientAddr, msg.Content)
-			
+
 			tokenChan := make(chan string)
 			errChan := make(chan error, 1)
 
@@ -72,16 +72,16 @@ func (s *Server) handleWebSocketWithBriefing(w http.ResponseWriter, r *http.Requ
 						log.Printf("✅ [%s] Response complete", clientAddr)
 						break streamLoop
 					}
-					
+
 					respMsg := Message{Type: "response_token", Content: token}
 					conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-					
+
 					if err := conn.WriteJSON(respMsg); err != nil {
 						log.Printf("❌ Write error to %s: %v", clientAddr, err)
 						s.cleanupClient(conn)
 						return
 					}
-					
+
 				case err := <-errChan:
 					log.Printf("⚠️  [%s] Ollama error: %v", clientAddr, err)
 					errMsg := Message{
@@ -91,6 +91,10 @@ func (s *Server) handleWebSocketWithBriefing(w http.ResponseWriter, r *http.Requ
 					conn.WriteJSON(errMsg)
 					break streamLoop
 				}
+			}
+			// Tell the client this stream is finished so it can flush TTS.
+			if err := conn.WriteJSON(Message{Type: "response_done"}); err != nil {
+				log.Printf("Error sending response_done to %s: %v", clientAddr, err)
 			}
 		}
 	}
@@ -103,6 +107,6 @@ func (s *Server) cleanupClient(conn *websocket.Conn) {
 	delete(s.clients, conn)
 	clientCount := len(s.clients)
 	s.mu.Unlock()
-	
+
 	log.Printf("📊 Active clients: %d", clientCount)
 }
