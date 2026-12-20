@@ -3,6 +3,8 @@ package main
 import (
 	"log"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"sync"
 
@@ -10,7 +12,7 @@ import (
 )
 
 var upgrader = websocket.Upgrader{
-	CheckOrigin: func(r *http.Request) bool { return true },
+	CheckOrigin: isAllowedOrigin,
 }
 
 type Message struct {
@@ -38,6 +40,21 @@ func getEnv(key, defaultValue string) string {
 	return defaultValue
 }
 
+// isAllowedOrigin permits non-browser clients (no Origin header, e.g.
+// the Python client) and localhost/LAN origins, but rejects arbitrary
+// public web origins trying to drive the WebSocket.
+func isAllowedOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	host, err := parseOriginHost(origin)
+	if err != nil {
+		return false
+	}
+	return isLocalOrLANHost(host)
+}
+
 func main() {
 	// Configuration with environment variable support
 	port := getEnv("JARVIS_PORT", ":8080")
@@ -50,18 +67,42 @@ func main() {
 	// Start the background cron job
 	scheduler.StartDailyCron(server.ollamaClient)
 
-	http.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
-		server.handleWebSocketWithBriefing(w, r, scheduler)
-	})
-
-	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("OK"))
-	})
-
 	log.Printf("🚀 Jarvis Compute Node starting on %s...", port)
 	log.Printf("📡 Ollama endpoint: %s (model: %s)", ollamaEndpoint, ollamaModel)
-	if err := http.ListenAndServe(port, nil); err != nil {
+	if err := http.ListenAndServe(port, newRouter(server, scheduler)); err != nil {
 		log.Fatal("ListenAndServe: ", err)
 	}
+}
+
+// newRouter wires all HTTP/WebSocket routes. Extracted from main() so
+// integration tests can serve the real handlers via httptest.
+func newRouter(s *Server, scheduler *Scheduler) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
+		s.handleWebSocketWithBriefing(w, r, scheduler)
+	})
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("OK"))
+	})
+	return mux
+}
+
+func parseOriginHost(origin string) (string, error) {
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return "", err
+	}
+	return u.Hostname(), nil
+}
+
+func isLocalOrLANHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	return addr.IsLoopback() || addr.IsPrivate()
 }

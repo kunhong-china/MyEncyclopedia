@@ -59,7 +59,7 @@ func (s *Server) handleWebSocketWithBriefing(w http.ResponseWriter, r *http.Requ
 		if msg.Type == "prompt" {
 			log.Printf("💬 [%s] Prompt: %s", clientAddr, msg.Content)
 
-			tokenChan := make(chan string)
+			tokenChan := make(chan string, 32)
 			errChan := make(chan error, 1)
 
 			go s.ollamaClient.Generate(msg.Content, tokenChan, errChan)
@@ -102,11 +102,31 @@ func (s *Server) handleWebSocketWithBriefing(w http.ResponseWriter, r *http.Requ
 	s.cleanupClient(conn)
 }
 
-func (s *Server) cleanupClient(conn *websocket.Conn) {
+// registerClient tracks a connection; each connection is handled by its
+// own goroutine, so prompts and streams never share state between clients.
+func (s *Server) registerClient(conn *websocket.Conn) {
+	s.mu.Lock()
+	s.clients[conn] = true
+	count := len(s.clients)
+	s.mu.Unlock()
+	log.Printf("📊 Active clients: %d", count)
+}
+
+func (s *Server) unregisterClient(conn *websocket.Conn) {
 	s.mu.Lock()
 	delete(s.clients, conn)
-	clientCount := len(s.clients)
+	count := len(s.clients)
 	s.mu.Unlock()
+	log.Printf("📊 Active clients: %d", count)
+}
 
-	log.Printf("📊 Active clients: %d", clientCount)
+func (s *Server) clientCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.clients)
+}
+
+// cleanupClient is kept as a small alias for existing call sites.
+func (s *Server) cleanupClient(conn *websocket.Conn) {
+	s.unregisterClient(conn)
 }

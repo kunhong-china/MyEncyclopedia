@@ -10,7 +10,7 @@ only after its tests pass, and each tick lands in its own commit.
 
 - [x] 1. Cleanup & baseline: `.gitignore`, fix `requirements.txt`, unify model name, remove tracked `__pycache__`, add first tests
 - [x] 2. Fix the voice loop: `faster-whisper` STT, wake-word threshold, real transcription, streaming-token TTS buffering, real reconnection
-- [ ] 3. Server tests & multi-client session isolation
+- [x] 3. Server tests & multi-client session isolation
 - [ ] 4. Tools: math + Wikipedia (server-side, no LangChain dependency)
 - [ ] 5. Real news briefing: fetch RSS feeds for the 6 AM scheduler, fall back gracefully
 - [ ] 6. VAD (energy-based, replacing fixed-length blind recording) + webcam/vision plumbing (disabled by default)
@@ -53,9 +53,26 @@ only after its tests pass, and each tick lands in its own commit.
 - Verification: `python3 -m unittest test_jarvis_core` (9 tests) in
   `client/`, `go vet ./... && go test ./...` in `server/`.
 
+
+### 3. Server tests & multi-client session isolation - done
+
+- Extracted route wiring into `newRouter()` (used by both `main` and
+  tests); added `registerClient`/`unregisterClient`/`clientCount` and a
+  buffered (32) token channel so a disconnected client cannot wedge
+  `OllamaClient.Generate`.
+- `CheckOrigin` no longer allows every origin: non-browser clients
+  (no Origin) and localhost/LAN origins pass, public origins are
+  rejected (`isAllowedOrigin`).
+- Verification: `go test -v ./...` in `server/` - Ollama streaming and
+  connection-error tests, origin/count/health tests, and an integration
+  test running two concurrent WebSocket clients against a mock Ollama
+  (both receive `Hello world!` + `response_done`; count drains to 0).
+  9 tests total.
+
 ## Commit log
 
 | # | Task | Tests |
 |---|------|-------|
 | 1 | Cleanup & baseline | `go test ./...` (server), `py_compile` |
+| 3 | Server tests & multi-client isolation | `go test -v ./...` (9 tests) |
 | 2 | Fix the voice loop | `python3 -m unittest test_jarvis_core` (9), `go test ./...` |
