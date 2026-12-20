@@ -11,7 +11,7 @@ only after its tests pass, and each tick lands in its own commit.
 - [x] 1. Cleanup & baseline: `.gitignore`, fix `requirements.txt`, unify model name, remove tracked `__pycache__`, add first tests
 - [x] 2. Fix the voice loop: `faster-whisper` STT, wake-word threshold, real transcription, streaming-token TTS buffering, real reconnection
 - [x] 3. Server tests & multi-client session isolation
-- [ ] 4. Tools: math + Wikipedia (server-side, no LangChain dependency)
+- [x] 4. Tools: math + Wikipedia (server-side, no LangChain dependency)
 - [ ] 5. Real news briefing: fetch RSS feeds for the 6 AM scheduler, fall back gracefully
 - [ ] 6. VAD (energy-based, replacing fixed-length blind recording) + webcam/vision plumbing (disabled by default)
 - [ ] 7. Dashboard + end-to-end software verification (mock-Ollama integration test); hardware smoke checklist
@@ -69,10 +69,25 @@ only after its tests pass, and each tick lands in its own commit.
   (both receive `Hello world!` + `response_done`; count drains to 0).
   9 tests total.
 
+
+### 4. Tools: math + Wikipedia - done
+
+- New `server/tools.go`: prompts are tried against tools before the LLM.
+  Math uses a hand-written recursive-descent parser (no eval) for
+  `+ - * / % ^`, parentheses and unary minus, with division-by-zero
+  handled and malformed input falling back to the LLM. Wikipedia uses
+  the REST summary API (`WIKIPEDIA_BASE`, default en.wikipedia.org),
+  extracting the topic from "tell me about / who is / wikipedia: ..."
+  and falling back to the LLM on 404/bad JSON.
+- Verification: `go test ./...` in `server/` - math, topic extraction,
+  Wikipedia fetch (mock HTTP server), and an integration test proving
+  "What is 6 * 7?" is answered "42" with Ollama unreachable.
+
 ## Commit log
 
 | # | Task | Tests |
 |---|------|-------|
 | 1 | Cleanup & baseline | `go test ./...` (server), `py_compile` |
+| 4 | Tools: math + Wikipedia | `go test ./...` (14 tests) |
 | 3 | Server tests & multi-client isolation | `go test -v ./...` (9 tests) |
 | 2 | Fix the voice loop | `python3 -m unittest test_jarvis_core` (9), `go test ./...` |

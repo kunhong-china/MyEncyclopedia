@@ -58,6 +58,17 @@ func (s *Server) handleWebSocketWithBriefing(w http.ResponseWriter, r *http.Requ
 
 		if msg.Type == "prompt" {
 			log.Printf("💬 [%s] Prompt: %s", clientAddr, msg.Content)
+			if answer, ok := s.handleToolPrompt(msg.Content); ok {
+				log.Printf("🧰 [%s] Answered by tool: %s", clientAddr, msg.Content)
+				conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+				if err := conn.WriteJSON(Message{Type: "response_token", Content: answer}); err != nil {
+					s.unregisterClient(conn)
+					return
+				}
+				conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+				_ = conn.WriteJSON(Message{Type: "response_done"})
+				continue
+			}
 
 			tokenChan := make(chan string, 32)
 			errChan := make(chan error, 1)
