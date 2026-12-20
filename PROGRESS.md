@@ -14,7 +14,7 @@ only after its tests pass, and each tick lands in its own commit.
 - [x] 4. Tools: math + Wikipedia (server-side, no LangChain dependency)
 - [x] 5. Real news briefing: fetch RSS feeds for the 6 AM scheduler, fall back gracefully
 - [x] 6. VAD (energy-based, replacing fixed-length blind recording) + webcam/vision plumbing (disabled by default)
-- [ ] 7. Dashboard + end-to-end software verification (mock-Ollama integration test); hardware smoke checklist
+- [x] 7. Dashboard + end-to-end software verification (mock-Ollama integration test); hardware smoke checklist
 
 ## Summaries
 
@@ -116,11 +116,38 @@ only after its tests pass, and each tick lands in its own commit.
   (15 tests) and `go test ./...` in `server/` (23 tests, incl. vision
   503 / Ollama forwarding / bad-request).
 
+
+### 7. Dashboard + end-to-end software verification - done (software)
+
+- New `/dashboard` page (server/dashboard.go): model, Ollama endpoint,
+  active-client count, last briefing time, and the cached briefing
+  (HTML-escaped). No JavaScript or assets.
+- End-to-end software tests: `server/e2e_test.go` drives the real
+  handlers against a mock Ollama (LLM stream, then math tool on the
+  same connection, then disconnect drain); `client/test_e2e_client.py`
+  drives `_collect_response` with a fake WebSocket/TTS stub and proved
+  a SentenceBuffer space bug, now fixed.
+- Verification: `go test ./...` in `server/` (25 tests) and
+  `python3 -m unittest discover -s client -p 'test_*.py'` (17 tests).
+
+#### Manual hardware verification - not automatable in this environment
+
+- [ ] On the Ubuntu server: `ollama pull gemma4:31b`, start the server,
+      confirm `curl localhost:8080/health` and `/dashboard`.
+- [ ] On the client (Linux Mint): `./setup.sh --client`, set
+      `JARVIS_SERVER_URL`, say the wake word, confirm the transcript
+      and spoken answer.
+- [ ] Wait for / force 06:00 with `NEWS_FEEDS` set; confirm the
+      briefing is pushed on connect.
+- [ ] With `VISION_ENABLED=true` and `VISION_MODEL` set, ask
+      "what do you see" and confirm a description is spoken.
+
 ## Commit log
 
 | # | Task | Tests |
 |---|------|-------|
 | 1 | Cleanup & baseline | `go test ./...` (server), `py_compile` |
+| 7 | Dashboard + E2E verification | `go test ./...` (26), `python3 -m unittest` (17) |
 | 6 | VAD + vision plumbing | `python3 -m unittest` (15), `go test ./...` (23) |
 | 5 | Real news RSS briefing | `go test ./...` (20 tests) |
 | 4 | Tools: math + Wikipedia | `go test ./...` (14 tests) |

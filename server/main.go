@@ -89,6 +89,9 @@ func newRouter(s *Server, scheduler *Scheduler) http.Handler {
 		s.handleWebSocketWithBriefing(w, r, scheduler)
 	})
 	mux.HandleFunc("/vision", s.handleVision)
+	mux.HandleFunc("/dashboard", func(w http.ResponseWriter, r *http.Request) {
+		s.handleDashboard(w, r, scheduler)
+	})
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("OK"))

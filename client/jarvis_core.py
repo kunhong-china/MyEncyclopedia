@@ -147,7 +147,7 @@ class SentenceBuffer:
             if cut is None:
                 break
             ready.append(self._pending[:cut].strip())
-            self._pending = self._pending[cut:].strip()
+            self._pending = self._pending[cut:]  # keep separator space for the next sentence
         return [s for s in ready if s]
 
     def flush(self):
