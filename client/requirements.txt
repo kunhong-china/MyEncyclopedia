@@ -3,6 +3,8 @@
 #   macOS:            brew install portaudio mpg123
 openwakeword
 faster-whisper
+# faster-whisper 1.2.1 passes metadata_errors to PyAV, removed in PyAV 17+
+av<17
 edge-tts
 websockets
 PyAudio

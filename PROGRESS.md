@@ -132,15 +132,36 @@ only after its tests pass, and each tick lands in its own commit.
 
 #### Manual hardware verification - not automatable in this environment
 
-- [ ] On the Ubuntu server: `ollama pull gemma4:31b`, start the server,
-      confirm `curl localhost:8080/health` and `/dashboard`.
-- [ ] On the client (Linux Mint): `./setup.sh --client`, set
-      `JARVIS_SERVER_URL`, say the wake word, confirm the transcript
-      and spoken answer.
+- [x] On the Ubuntu server: start the server with `muse_512k`, confirm
+      `curl localhost:8080/health` and `/dashboard` (verified by smoke test).
+- [x] Voice loop: synthesized TTS input -> VAD/STT -> Go -> Ollama ->
+      TTS output verified end-to-end by `client/smoke_test.py`.
+- [ ] Live microphone + wake word on the client: say the wake word
+      and confirm the transcript and spoken answer.
 - [ ] Wait for / force 06:00 with `NEWS_FEEDS` set; confirm the
       briefing is pushed on connect.
 - [ ] With `VISION_ENABLED=true` and `VISION_MODEL` set, ask
       "what do you see" and confirm a description is spoken.
+
+
+### 8. Local smoke test with muse_512k - done
+
+- Switched all defaults from `gemma4:31b` to `muse_512k` (server code,
+  `.env.example`, `run.sh`, README, DEPLOYMENT). The model is present
+  in local Ollama (27.9B Q4_K_S, RTX 4090) and answers via
+  `/api/generate`.
+- Found and fixed a real dependency bug: `faster-whisper` 1.2.1 calls
+  `av.open(..., metadata_errors=...)`, removed in PyAV 17+; pinned
+  `av<17` in `client/requirements.txt`.
+- New `client/smoke_test.py` (starts/stops its own Go server on
+  port 18080): edge-tts input -> ffmpeg WAV -> VAD + faster-whisper
+  `tiny` via `jarvis_core` -> WebSocket -> Go -> Ollama -> edge-tts
+  output. Result 2026-12-21: transcript exactly "Tell me a short joke
+  about robots.", LLM answer "Why did the robot go to the doctor?
+  Because it was feeling a little *byte*.", math tool "The answer is
+  42." - SMOKE PASS in ~12s.
+- Remaining manual items: live microphone/wake word, a real 06:00
+  briefing, and vision with a configured `VISION_MODEL`.
 
 ## Commit log
 

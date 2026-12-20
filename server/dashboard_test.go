@@ -8,14 +8,14 @@ import (
 )
 
 func TestDashboardShowsStatusAndBriefing(t *testing.T) {
-	server := NewServer("http://ollama.example:11434", "gemma4:31b")
+	server := NewServer("http://ollama.example:11434", "muse_512k")
 	scheduler := NewScheduler()
 	rec := httptest.NewRecorder()
 	newRouter(server, scheduler).ServeHTTP(rec, httptest.NewRequest("GET", "/dashboard", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("dashboard = %d %q", rec.Code, rec.Header().Get("Content-Type"))
 	}
-	if body := rec.Body.String(); !strings.Contains(body, "gemma4:31b") || !strings.Contains(body, "No briefing cached yet.") {
+	if body := rec.Body.String(); !strings.Contains(body, "muse_512k") || !strings.Contains(body, "No briefing cached yet.") {
 		t.Errorf("dashboard missing model/empty-briefing notice: %s", body)
 	}
 

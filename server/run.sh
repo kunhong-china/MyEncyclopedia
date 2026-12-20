@@ -10,7 +10,7 @@ fi
 echo "🚀 Starting Jarvis Server..."
 echo "📡 Port: ${JARVIS_PORT:-:8080}"
 echo "🤖 Ollama: ${OLLAMA_ENDPOINT:-http://localhost:11434}"
-echo "🧠 Model: ${OLLAMA_MODEL:-gemma4:31b}"
+echo "🧠 Model: ${OLLAMA_MODEL:-muse_512k}"
 echo ""
 
 go run .

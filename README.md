@@ -38,7 +38,7 @@ graph LR
 
 ### 2. Compute Node (Ubuntu Server)
 *   **Core Logic Router**: A native **Golang** binary managing high-concurrency WebSocket channels, stream multiplexing, and task routing.
-*   **Inference Brain**: Hosts `Ollama` running a 27B/31B parameter model (`gemma4:31b`) completely in the 24GB VRAM of an RTX 4090.
+*   **Inference Brain**: Hosts `Ollama` running a 27.9B parameter model (`muse_512k`) completely in the 24GB VRAM of an RTX 4090.
 *   **Vision Engine**: Evaluates incoming camera frames using locally hosted vision-language models.
 *   **Background Cron Engine**: Manages the persistent 6:00 AM automation loop for scraping, distilling, and caching daily news bulletins.
 
@@ -55,7 +55,7 @@ graph TD
     
     subgraph Compute ["Ubuntu Backend"]
         GO_R --> LC[LangChain / Tools <br/> Wikipedia, Math, News]
-        GO_R --> OLL[Ollama API <br/> Gemma 2 27B]
+        GO_R --> OLL[Ollama API <br/> muse_512k]
         LC --> STR[Token Streaming]
         OLL --> STR
     end

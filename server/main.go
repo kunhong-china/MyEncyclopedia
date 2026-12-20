@@ -66,7 +66,7 @@ func main() {
 	// Configuration with environment variable support
 	port := getEnv("JARVIS_PORT", ":8080")
 	ollamaEndpoint := getEnv("OLLAMA_ENDPOINT", "http://localhost:11434")
-	ollamaModel := getEnv("OLLAMA_MODEL", "gemma4:31b")
+	ollamaModel := getEnv("OLLAMA_MODEL", "muse_512k")
 
 	server := NewServer(ollamaEndpoint, ollamaModel)
 	scheduler := NewScheduler()
