@@ -2,17 +2,25 @@ package main
 
 import (
 	"log"
+	"net/http"
 	"sync"
 	"time"
 )
 
 type Scheduler struct {
-	lastBriefing string
-	mu           sync.RWMutex
+	lastBriefing   string
+	lastBriefingAt time.Time
+	newsFeeds      []string
+	httpClient     *http.Client
+	mu             sync.RWMutex
 }
 
 func NewScheduler() *Scheduler {
-	return &Scheduler{}
+	return NewSchedulerWithFeeds(parseFeedURLs(getEnv("NEWS_FEEDS", "")), &http.Client{Timeout: 15 * time.Second})
+}
+
+func NewSchedulerWithFeeds(feeds []string, client *http.Client) *Scheduler {
+	return &Scheduler{newsFeeds: feeds, httpClient: client}
 }
 
 // StartDailyCron runs a ticker that checks for 6:00 AM every day
@@ -23,7 +31,7 @@ func (s *Scheduler) StartDailyCron(ollamaClient *OllamaClient) {
 		for {
 			now := time.Now()
 			// Check if it is exactly 6:00 AM (within a 1-minute window)
-			if now.Hour() == 6 && now.Minute() == 0 {
+			if isBriefingTime(now) {
 				log.Printf("📰 Executing scheduled 6 AM briefing generation...")
 				s.generateBriefing(ollamaClient)
 				// Sleep for 61 seconds to avoid triggering multiple times in the same minute
@@ -39,7 +47,13 @@ func (s *Scheduler) generateBriefing(client *OllamaClient) {
 	now := time.Now()
 	dateStr := now.Format("January 2, 2006")
 
-	prompt := "You are Project Jarvis, a helpful AI assistant. Generate a concise, child-friendly daily briefing for " + dateStr + ". Include one fun science fact, a motivational quote for the day, and a brief weather reminder to check conditions. Keep it under 100 words and format it as a cheerful greeting."
+	items, err := FetchNews(s.httpClient, s.newsFeeds, 5)
+	if err != nil {
+		log.Printf("News feeds unavailable (%v); generating briefing without headlines", err)
+	} else if len(items) > 0 {
+		log.Printf("Fetched %d news headlines", len(items))
+	}
+	prompt := formatBriefingPrompt(dateStr, items)
 
 	tokenChan := make(chan string)
 	errChan := make(chan error, 1)
@@ -63,6 +77,7 @@ loop:
 
 	s.mu.Lock()
 	s.lastBriefing = fullResponse
+	s.lastBriefingAt = time.Now()
 	s.mu.Unlock()
 
 	log.Printf("✅ Daily briefing cached successfully (%d chars)", len(fullResponse))
@@ -72,4 +87,11 @@ func (s *Scheduler) GetCachedBriefing() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.lastBriefing
+}
+
+// LastBriefingAt reports when the cached briefing was generated (zero if none).
+func (s *Scheduler) LastBriefingAt() time.Time {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lastBriefingAt
 }

@@ -12,7 +12,7 @@ only after its tests pass, and each tick lands in its own commit.
 - [x] 2. Fix the voice loop: `faster-whisper` STT, wake-word threshold, real transcription, streaming-token TTS buffering, real reconnection
 - [x] 3. Server tests & multi-client session isolation
 - [x] 4. Tools: math + Wikipedia (server-side, no LangChain dependency)
-- [ ] 5. Real news briefing: fetch RSS feeds for the 6 AM scheduler, fall back gracefully
+- [x] 5. Real news briefing: fetch RSS feeds for the 6 AM scheduler, fall back gracefully
 - [ ] 6. VAD (energy-based, replacing fixed-length blind recording) + webcam/vision plumbing (disabled by default)
 - [ ] 7. Dashboard + end-to-end software verification (mock-Ollama integration test); hardware smoke checklist
 
@@ -83,11 +83,27 @@ only after its tests pass, and each tick lands in its own commit.
   Wikipedia fetch (mock HTTP server), and an integration test proving
   "What is 6 * 7?" is answered "42" with Ollama unreachable.
 
+
+### 5. Real news briefing - done
+
+- New `server/news.go`: RSS 2.0 and Atom parsing (HTML-stripped,
+  entity-unescaped descriptions), best-effort multi-feed fetch with
+  de-duplication and cap, `NEWS_FEEDS` config. The 6 AM scheduler
+  fetches up to 5 headlines and asks the model to summarise only those
+  (no invented facts); on any feed failure it falls back to the
+  previous generated briefing. Added `isBriefingTime` and
+  `Scheduler.LastBriefingAt()` for the dashboard.
+- Verification: `go test ./...` in `server/` - RSS/Atom parsing,
+  dead-feed skipping/dedup, prompt formatting, and an integration test
+  proving the Ollama prompt contains a fetched headline and the
+  briefing is cached.
+
 ## Commit log
 
 | # | Task | Tests |
 |---|------|-------|
 | 1 | Cleanup & baseline | `go test ./...` (server), `py_compile` |
+| 5 | Real news RSS briefing | `go test ./...` (20 tests) |
 | 4 | Tools: math + Wikipedia | `go test ./...` (14 tests) |
 | 3 | Server tests & multi-client isolation | `go test -v ./...` (9 tests) |
 | 2 | Fix the voice loop | `python3 -m unittest test_jarvis_core` (9), `go test ./...` |
