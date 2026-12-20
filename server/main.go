@@ -26,6 +26,7 @@ type Server struct {
 	clients      map[*websocket.Conn]bool
 	mu           sync.Mutex
 	wikiBase     string
+	visionModel  string
 	httpClient   *http.Client
 }
 
@@ -34,6 +35,7 @@ func NewServer(ollamaEndpoint, ollamaModel string) *Server {
 		ollamaClient: NewOllamaClient(ollamaEndpoint, ollamaModel),
 		clients:      make(map[*websocket.Conn]bool),
 		wikiBase:     getEnv("WIKIPEDIA_BASE", "https://en.wikipedia.org"),
+		visionModel:  getEnv("VISION_MODEL", ""),
 		httpClient:   &http.Client{Timeout: 10 * time.Second},
 	}
 }
@@ -86,6 +88,7 @@ func newRouter(s *Server, scheduler *Scheduler) http.Handler {
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
 		s.handleWebSocketWithBriefing(w, r, scheduler)
 	})
+	mux.HandleFunc("/vision", s.handleVision)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("OK"))

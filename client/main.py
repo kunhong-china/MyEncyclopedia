@@ -19,6 +19,7 @@ from jarvis_core import (
     parse_message,
     player_commands,
     transcribe_frames,
+    EnergyVAD,
     wake_word_detected,
 )
 
@@ -90,15 +91,52 @@ class JarvisClient:
         return self.stream.read(1024)
 
     async def _record_prompt(self):
-        """Collect PCM frames for RECORDING_DURATION and transcribe them."""
-        frames = []
-        deadline = time.monotonic() + self.config.recording_duration
-        while time.monotonic() < deadline:
-            frames.append(await asyncio.to_thread(self._read_chunk))
-        text = await asyncio.to_thread(
-            transcribe_frames, self.stt_model, frames, 16000
+        """Collect speech until VAD silence (or max duration), then transcribe."""
+        vad = EnergyVAD(
+            rms_threshold=self.config.vad_rms_threshold,
+            silence_duration=self.config.vad_silence_duration,
+            max_duration=self.config.vad_max_duration,
         )
+        frames = []
+        started = time.monotonic()
+        vad.start(0.0)  # VAD tracks elapsed seconds
+        while True:
+            chunk = await asyncio.to_thread(self._read_chunk)
+            frames.append(chunk)
+            if vad.update(chunk, time.monotonic() - started) == "done":
+                break
+        if not vad.speech_seen:
+            return ""
+        text = await asyncio.to_thread(transcribe_frames, self.stt_model, frames, 16000)
         return text.strip()
+
+    async def _ask_vision(self):
+        """Capture one webcam frame and POST it to the server's /vision."""
+        import json
+        import urllib.request
+
+        from vision import VisionCapture, vision_request_body
+
+        capture = VisionCapture()
+        try:
+            image = capture.capture_jpeg_base64()
+        finally:
+            capture.close()
+        if not image:
+            return "I could not access the webcam right now."
+        url = self.config.server_url.replace("ws://", "http://").replace("/ws", "/vision")
+        payload = json.dumps(vision_request_body(image)).encode()
+
+        def _post():
+            req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return json.loads(resp.read())
+
+        try:
+            data = await asyncio.to_thread(_post)
+        except Exception as exc:
+            return f"Vision is unavailable: {exc}"
+        return data.get("description", "I could not see anything.")
 
     async def _collect_response(self, websocket):
         """Consume response_token messages until response_done (or idle
@@ -148,6 +186,9 @@ class JarvisClient:
                         print("No speech detected, listening again...")
                         continue
                     print(f"You: {prompt}")
+                    if self.config.vision_enabled and "what do you see" in prompt.lower():
+                        await self.text_to_speech(await self._ask_vision())
+                        continue
                     await websocket.send(encode_prompt(prompt))
                     await self._collect_response(websocket)
 

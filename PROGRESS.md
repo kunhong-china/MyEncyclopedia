@@ -13,7 +13,7 @@ only after its tests pass, and each tick lands in its own commit.
 - [x] 3. Server tests & multi-client session isolation
 - [x] 4. Tools: math + Wikipedia (server-side, no LangChain dependency)
 - [x] 5. Real news briefing: fetch RSS feeds for the 6 AM scheduler, fall back gracefully
-- [ ] 6. VAD (energy-based, replacing fixed-length blind recording) + webcam/vision plumbing (disabled by default)
+- [x] 6. VAD (energy-based, replacing fixed-length blind recording) + webcam/vision plumbing (disabled by default)
 - [ ] 7. Dashboard + end-to-end software verification (mock-Ollama integration test); hardware smoke checklist
 
 ## Summaries
@@ -98,11 +98,30 @@ only after its tests pass, and each tick lands in its own commit.
   proving the Ollama prompt contains a fetched headline and the
   briefing is cached.
 
+
+### 6. VAD + webcam/vision plumbing - done
+
+- `EnergyVAD` in `client/jarvis_core.py` (pure, unit-tested): record
+  while speech is present, stop after `VAD_SILENCE_DURATION` of quiet
+  audio or at `VAD_MAX_DURATION`; `_record_prompt` now uses it instead
+  of blind fixed-length recording (and returns empty on silence-only).
+- Vision is plumbing only, disabled by default (`VISION_ENABLED`,
+  `VISION_MODEL`): `client/vision.py` captures one JPEG via lazily
+  imported OpenCV and POSTs it to the new server `/vision` endpoint,
+  which returns 503 when unconfigured and otherwise forwards the frame
+  to Ollama `/api/chat` with a vision model. The client triggers it
+  for "what do you see" prompts. Real vision quality depends on the
+  model the user configures; no model is bundled.
+- Verification: `python3 -m unittest test_vad_vision test_jarvis_core`
+  (15 tests) and `go test ./...` in `server/` (23 tests, incl. vision
+  503 / Ollama forwarding / bad-request).
+
 ## Commit log
 
 | # | Task | Tests |
 |---|------|-------|
 | 1 | Cleanup & baseline | `go test ./...` (server), `py_compile` |
+| 6 | VAD + vision plumbing | `python3 -m unittest` (15), `go test ./...` (23) |
 | 5 | Real news RSS briefing | `go test ./...` (20 tests) |
 | 4 | Tools: math + Wikipedia | `go test ./...` (14 tests) |
 | 3 | Server tests & multi-client isolation | `go test -v ./...` (9 tests) |

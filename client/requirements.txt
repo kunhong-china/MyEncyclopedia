@@ -8,3 +8,5 @@ websockets
 PyAudio
 numpy
 python-dotenv
+# Optional, only needed when VISION_ENABLED=true
+opencv-python-headless

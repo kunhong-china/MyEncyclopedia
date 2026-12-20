@@ -162,3 +162,42 @@ def player_commands():
         ["paplay", "output.mp3"],
         ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", "output.mp3"],
     ]
+
+
+class EnergyVAD:
+    """Energy-based voice activity detection over int16 PCM frames.
+
+    Records while speech is present and stops after `silence_duration`
+    of quiet audio (once speech has been seen) or at `max_duration`.
+    Replaces blind fixed-length recording, which cut off long answers
+    and recorded pure silence.
+    """
+
+    def __init__(self, rms_threshold=500.0, silence_duration=1.0, max_duration=10.0):
+        self.rms_threshold = rms_threshold
+        self.silence_duration = silence_duration
+        self.max_duration = max_duration
+        self.speech_seen = False
+        self._started_at = None
+        self._last_speech_at = None
+
+    def start(self, now):
+        self.speech_seen = False
+        self._started_at = now
+        self._last_speech_at = now
+
+    def is_speech(self, frame_bytes):
+        return rms_level(frame_bytes) >= self.rms_threshold
+
+    def update(self, frame_bytes, now):
+        """Feed one frame; return 'done' when recording should stop."""
+        if self._started_at is None:
+            self.start(now)
+        if self.is_speech(frame_bytes):
+            self.speech_seen = True
+            self._last_speech_at = now
+        if now - self._started_at >= self.max_duration:
+            return "done"
+        if self.speech_seen and now - self._last_speech_at >= self.silence_duration:
+            return "done"
+        return "continue"
