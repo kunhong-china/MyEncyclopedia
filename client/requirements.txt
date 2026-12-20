@@ -1,10 +1,10 @@
+# Python dependencies (pip). System packages are NOT pip packages:
+#   Ubuntu/Linux Mint: sudo apt install portaudio19-dev libasound2-dev mpg123
+#   macOS:            brew install portaudio mpg123
 openwakeword
-fast-whisper
+faster-whisper
 edge-tts
 websockets
-pyaudio
+PyAudio
 numpy
 python-dotenv
-portaudio19-dev
-libasound-dev
-mpg123

@@ -1,0 +1,22 @@
+# Secrets / local config
+.env
+client/.env
+server/.env
+
+# Python
+venv/
+__pycache__/
+*.py[cod]
+client/output.mp3
+
+# Go build output
+server/jarvis-server
+server/server
+
+# One-off search/news dumps (not project data)
+brave_*.md
+ddg_*.md
+*_news.md
+*_standings.md
+
+.DS_Store
