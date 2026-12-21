@@ -70,10 +70,16 @@ func (s *Server) handleWebSocketWithBriefing(w http.ResponseWriter, r *http.Requ
 				continue
 			}
 
+			effectivePrompt := msg.Content
+			if augmented, ok := s.webSearchPrompt(msg.Content); ok {
+				log.Printf("🌐 [%s] Web search used for: %s", clientAddr, msg.Content)
+				effectivePrompt = augmented
+			}
+
 			tokenChan := make(chan string, 32)
 			errChan := make(chan error, 1)
 
-			go s.ollamaClient.Generate(msg.Content, tokenChan, errChan)
+			go s.ollamaClient.Generate(effectivePrompt, tokenChan, errChan)
 
 		streamLoop:
 			for {

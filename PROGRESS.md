@@ -176,6 +176,21 @@ only after its tests pass, and each tick lands in its own commit.
   plus loading the exact `Model(wakeword_model_paths=[...])`
   construction in a clean venv (predict on silence -> 0.0).
 
+
+### 10. Web search tool (moli) + lost-answer fix - done
+
+- Frontend: `_collect_response` used a 1.5s timeout for every token,
+  so it gave up during `muse_512k`'s thinking phase (server finished
+  16s later, answer lost, keepalive disconnect). Now 90s for the first
+  token, 15s between tokens, and client keepalive pings disabled.
+- Backend `server/websearch.go`: weather/news/search intents trigger
+  parallel moli searches (DuckDuckGo + Yahoo, 10s timeout), DDG
+  redirect unwrapping, top-2 source-page fetches, and the results are
+  fed to the LLM as context. Falls back to the plain LLM prompt when
+  moli is unavailable/disabled. Live test 2026-12-21: "What's the
+  weather like in the next 2 days?" -> Sydney Tue 30/22 sunny-windy,
+  Wed 33/19 showers (18s end-to-end).
+
 ## Commit log
 
 | # | Task | Tests |

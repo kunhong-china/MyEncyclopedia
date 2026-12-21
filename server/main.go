@@ -22,21 +22,27 @@ type Message struct {
 }
 
 type Server struct {
-	ollamaClient *OllamaClient
-	clients      map[*websocket.Conn]bool
-	mu           sync.Mutex
-	wikiBase     string
-	visionModel  string
-	httpClient   *http.Client
+	ollamaClient      *OllamaClient
+	clients           map[*websocket.Conn]bool
+	mu                sync.Mutex
+	wikiBase          string
+	visionModel       string
+	httpClient        *http.Client
+	moliBin           string
+	webSearchEnabled  bool
+	webSearchLocation string
 }
 
 func NewServer(ollamaEndpoint, ollamaModel string) *Server {
 	return &Server{
-		ollamaClient: NewOllamaClient(ollamaEndpoint, ollamaModel),
-		clients:      make(map[*websocket.Conn]bool),
-		wikiBase:     getEnv("WIKIPEDIA_BASE", "https://en.wikipedia.org"),
-		visionModel:  getEnv("VISION_MODEL", ""),
-		httpClient:   &http.Client{Timeout: 10 * time.Second},
+		ollamaClient:      NewOllamaClient(ollamaEndpoint, ollamaModel),
+		clients:           make(map[*websocket.Conn]bool),
+		wikiBase:          getEnv("WIKIPEDIA_BASE", "https://en.wikipedia.org"),
+		visionModel:       getEnv("VISION_MODEL", ""),
+		moliBin:           getEnv("MOLI_BIN", "moli"),
+		webSearchEnabled:  getEnv("WEB_SEARCH_ENABLED", "true") != "false",
+		webSearchLocation: getEnv("WEB_SEARCH_LOCATION", ""),
+		httpClient:        &http.Client{Timeout: 10 * time.Second},
 	}
 }
 
