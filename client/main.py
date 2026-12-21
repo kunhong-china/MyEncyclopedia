@@ -321,9 +321,24 @@ class JarvisClient:
                 pass
 
             self._start_audio()
+            diag_chunks = 0
+            diag_max_score = 0.0
+            diag_rms_sum = 0
             while True:
                 chunk = await asyncio.to_thread(self._read_chunk)
-                predictions = await asyncio.to_thread(self.oww_model.predict, pcm_to_int16_array(chunk))
+                samples = pcm_to_int16_array(chunk)
+                predictions = await asyncio.to_thread(self.oww_model.predict, samples)
+                # Periodic mic/score diagnostics (every 5 s) so a dead
+                # mic or silent stream is visible instead of a mystery.
+                diag_chunks += 1
+                diag_rms_sum += int((sum(int(s) * int(s) for s in samples) / len(samples)) ** 0.5)
+                diag_max_score = max(diag_max_score, float(predictions.get(self.wake_word_key, 0.0)))
+                if diag_chunks >= 50:
+                    print(f"Listening... rms={diag_rms_sum // diag_chunks} "
+                          f"max_score={diag_max_score:.3f} (threshold {self.config.wake_word_threshold})")
+                    diag_chunks = 0
+                    diag_max_score = 0.0
+                    diag_rms_sum = 0
                 if wake_word_detected(
                     predictions, self.wake_word_key,
                     self.config.wake_word_threshold,
