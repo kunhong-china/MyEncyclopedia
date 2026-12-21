@@ -23,6 +23,7 @@ from jarvis_core import (
     encode_cancel,
     player_commands,
     piper_command,
+    strip_wake_word,
     espeak_command,
     resolve_piper_voice,
     tts_engine_order,
@@ -211,7 +212,7 @@ class JarvisClient:
         if not vad.speech_seen:
             return ""
         text = await asyncio.to_thread(transcribe_frames, self.stt_model, frames, 16000)
-        return text.strip()
+        return strip_wake_word(text)
 
     async def _ask_vision(self):
         """Capture one webcam frame and POST it to the server's /vision."""

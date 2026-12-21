@@ -110,6 +110,31 @@ def pcm_frames_to_wav_bytes(frames, sample_rate=16000):
     return buffer.getvalue()
 
 
+_WAKE_WORD_RE = re.compile(
+    r"^\s*(?:hey|hi|ok|okay)?[,\s]*"
+    r"(?:jarvis|javis|jervis|jarvus)[,.!\s]*",
+    re.IGNORECASE,
+)
+
+
+def strip_wake_word(text):
+    """Remove leading wake-word utterances from a transcript.
+
+    The VAD starts recording on the wake word itself, so transcripts
+    commonly begin with "Hey Jarvis" (STT often hears "hey javis").
+    For interrupted prompts that prefix would pollute the combined
+    LLM input, and a wake-word-only follow-up is not a real input at
+    all. Repeated prefixes are stripped; returns "" when nothing
+    but wake words was said.
+    """
+    cleaned = (text or "").strip()
+    while True:
+        stripped = _WAKE_WORD_RE.sub("", cleaned).strip()
+        if stripped == cleaned:
+            return cleaned
+        cleaned = stripped
+
+
 def transcribe_frames(transcriber, frames, sample_rate=16000):
     """Transcribe PCM frames with a faster-whisper-style model.
 

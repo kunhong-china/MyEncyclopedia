@@ -215,3 +215,22 @@ class CombinePromptsTests(unittest.TestCase):
 
     def test_encode_cancel(self):
         self.assertEqual(json.loads(core.encode_cancel()), {"type": "cancel", "content": ""})
+
+
+class StripWakeWordTests(unittest.TestCase):
+    def test_strips_prefix_and_mishearings(self):
+        self.assertEqual(core.strip_wake_word("Hey Jarvis, what is the weather?"),
+                         "what is the weather?")
+        self.assertEqual(core.strip_wake_word("hey javis, in Sydney"), "in Sydney")
+        self.assertEqual(core.strip_wake_word("Jarvis please help"), "please help")
+
+    def test_repeated_and_only_wake_word(self):
+        self.assertEqual(core.strip_wake_word("hey javis hey javis"), "")
+        self.assertEqual(core.strip_wake_word("Hey Jarvis"), "")
+        self.assertEqual(core.strip_wake_word("hey jarvis hey jarvis tell me a joke"),
+                         "tell me a joke")
+
+    def test_leaves_real_prompts_untouched(self):
+        self.assertEqual(core.strip_wake_word("Can you tell it according to a kid?"),
+                         "Can you tell it according to a kid?")
+        self.assertEqual(core.strip_wake_word(""), "")
