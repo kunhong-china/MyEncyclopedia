@@ -122,6 +122,17 @@ class RecordPromptResilienceTests(unittest.TestCase):
         self.assertEqual(asyncio.run(client._record_prompt()), "")
 
 
+class FakePlayerProcess:
+    """Stand-in for asyncio subprocess: records argv, exits 0."""
+
+    def __init__(self, calls, argv):
+        self.returncode = None
+        calls.append(list(argv))
+
+    async def wait(self):
+        self.returncode = 0
+
+
 class TextToSpeechDispatchTests(unittest.TestCase):
     def _bare_client(self, **env):
         client = object.__new__(client_main.JarvisClient)
@@ -136,13 +147,21 @@ class TextToSpeechDispatchTests(unittest.TestCase):
             calls.append(command)
             return mock.Mock(returncode=0)
 
+        async def fake_spawn(*argv, **kwargs):
+            return FakePlayerProcess(calls, argv)
+
         with mock.patch("subprocess.run", side_effect=fake_run), \
+                mock.patch.object(client_main.asyncio, "create_subprocess_exec", side_effect=fake_spawn), \
                 mock.patch.object(client_main.shutil, "which",
                                   side_effect=lambda name: "/usr/bin/piper" if name == "piper" else None), \
                 mock.patch.object(client_main.os.path, "isfile", return_value=True):
             asyncio.run(self._bare_client().text_to_speech("Hello there."))
-        self.assertEqual(calls[0], ["piper", "--model", calls[0][2], "--output_file", "output.wav"])
-        self.assertEqual(calls[1], ["aplay", "-q", "output.wav"])
+        self.assertEqual(calls[0][:2], ["piper", "--model"])
+        # Unique per-call file (no shared output.wav race); the
+        # player must play exactly the file piper wrote.
+        self.assertTrue(calls[0][-1].startswith("output-") and calls[0][-1].endswith(".wav"))
+        self.assertEqual(calls[0][-2], "--output_file")
+        self.assertEqual(calls[1], ["aplay", "-q", calls[0][-1]])
 
     def test_falls_back_to_edge_when_no_local_engine(self):
         from unittest import mock
@@ -161,16 +180,17 @@ class TextToSpeechDispatchTests(unittest.TestCase):
         fake_edge.Communicate = FakeCommunicate
         calls = []
 
-        def fake_run(command, **kwargs):
-            calls.append(command)
-            return mock.Mock(returncode=0)
+        async def fake_spawn(*argv, **kwargs):
+            calls.append(list(argv))
+            return FakePlayerProcess(calls, argv)
 
         with mock.patch.dict("sys.modules", {"edge_tts": fake_edge}), \
-                mock.patch("subprocess.run", side_effect=fake_run), \
+                mock.patch.object(client_main.asyncio, "create_subprocess_exec", side_effect=fake_spawn), \
                 mock.patch.object(client_main.shutil, "which", return_value=None):
             asyncio.run(self._bare_client().text_to_speech("Hello there."))
-        self.assertEqual(saved, [("Hello there.", "output.mp3")])
-        self.assertEqual(calls[0], ["mpg123", "-o", "alsa", "-q", "output.mp3"])
+        self.assertEqual(saved[0][0], "Hello there.")
+        self.assertTrue(saved[0][1].startswith("output-") and saved[0][1].endswith(".mp3"))
+        self.assertEqual(calls[0], ["mpg123", "-o", "alsa", "-q", saved[0][1]])
 
     def test_run_local_tts_passes_text_as_bytes(self):
         # Regression: subprocess.run(input="str") without text=True
@@ -265,6 +285,63 @@ class InterruptTests(unittest.TestCase):
             {"type": "prompt", "content": "What's the weather? in Sydney"},
         ])
         # The interrupted partial answer is never spoken.
+        self.assertEqual(spoken, ["Sunny in Sydney."])
+
+
+class InterruptDuringSpeechTests(unittest.TestCase):
+    def test_interrupt_stops_in_progress_speech(self):
+        # A sentence is mid-playback (blocked TTS) when the wake word
+        # fires; the speech must be cancelled, not left talking, and
+        # the interrupt must still complete.
+        spoken_started = asyncio.Event()
+        never = asyncio.Event()
+        spoken = []
+        calls = {"n": 0}
+
+        async def blocking_tts(text):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                spoken_started.set()
+                await never.wait()  # first sentence: long playback
+            else:
+                spoken.append(text)
+
+        client = object.__new__(client_main.JarvisClient)
+        client.config = client_main.parse_config({})
+        client.config.response_first_token_timeout = 2.0
+        client.config.response_idle_timeout = 2.0
+        client.text_to_speech = blocking_tts
+        stub_mic(client, scores={3: 0.9})  # wake word on the 3rd chunk
+
+        async def fake_record():
+            return "in Sydney"
+
+        client._record_prompt = fake_record
+        ws = FakeWebSocket([
+            {"type": "response_token", "content": "Hello world."},
+            # Harmless filler: _collect_one polls one mic chunk per
+            # recv(), so chunk 3 (the wake word) must fire before
+            # response_done is consumed by the cancelled-stream drain.
+            {"type": "tool_use", "content": "Searching the web"},
+            {"type": "response_done"},  # drain of the cancelled stream
+            {"type": "response_token", "content": "Sunny in Sydney."},
+            {"type": "response_done"},
+        ])
+
+        async def run():
+            task = asyncio.create_task(
+                client._collect_response(ws, "What's the weather?"))
+            # Wait until the first sentence is actually "playing".
+            await asyncio.wait_for(spoken_started.wait(), timeout=2.0)
+            await asyncio.wait_for(task, timeout=5.0)
+
+        asyncio.run(run())
+        self.assertEqual(ws.sent, [
+            {"type": "cancel", "content": ""},
+            {"type": "prompt", "content": "What's the weather? in Sydney"},
+        ])
+        # The blocked first sentence was cancelled; only the new
+        # answer was spoken after the interrupt.
         self.assertEqual(spoken, ["Sunny in Sydney."])
 
 

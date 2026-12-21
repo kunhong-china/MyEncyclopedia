@@ -233,3 +233,19 @@ only after its tests pass, and each tick lands in its own commit.
   (or a fresh prompt) mid-stream cancels `Generate` via context and
   ends the stream with `response_done`. Tests: `go test ./...`
   (cancel integration + Generate context-cancel), 49 client tests.
+
+### 13. Cancellable background speech worker - done
+
+- Playback previously blocked the collect loop, so a wake word
+  during speech was missed and in-progress TTS could not be stopped
+  ("TTS is talking after I interrupted once"). Speech now runs in a
+  background worker fed by a queue; `_cancel_speech` bumps a
+  generation counter, drains the queue, terminates the player
+  subprocess and cancels the worker, so interrupts stop audio
+  immediately and superseded sentences are dropped. Playback uses
+  `asyncio.create_subprocess_exec` with a tracked player process
+  (terminated on cancellation). Each synthesis writes a unique
+  `output-<uuid>.<ext>` file so a cancelled synthesis thread cannot
+  clobber a newer sentence, and files are removed after playback.
+  Tests: `python3 -m unittest discover` in `client/` (65 tests),
+  `go test ./...` in `server/`.

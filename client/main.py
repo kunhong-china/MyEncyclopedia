@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 
 from jarvis_core import (
     ClientConfig,
@@ -114,8 +115,9 @@ class JarvisClient:
         if not os.path.isfile(voice):
             print(f"Piper voice file not found: {voice} (run setup.sh)")
             return False, None
-        if await self._run_local_tts(piper_command(voice, "output.wav"), text):
-            return True, "output.wav"
+        path = f"output-{uuid.uuid4().hex}.wav"
+        if await self._run_local_tts(piper_command(voice, path), text):
+            return True, path
         return False, None
 
     async def _tts_espeak(self, text):
@@ -123,19 +125,21 @@ class JarvisClient:
         binary = shutil.which("espeak-ng") or shutil.which("espeak")
         if not binary:
             return False, None
+        path = f"output-{uuid.uuid4().hex}.wav"
         if await self._run_local_tts(
-            espeak_command(binary, "output.wav", text, espeak_voice_for(self.config.language)),
+            espeak_command(binary, path, text, espeak_voice_for(self.config.language)),
             text, input_text=False,
         ):
-            return True, "output.wav"
+            return True, path
         return False, None
 
     async def _tts_edge(self, text):
         """Online Microsoft Edge TTS (last resort; can return 503)."""
         import edge_tts
         try:
-            await edge_tts.Communicate(text, edge_voice_for(self.config.language)).save("output.mp3")
-            return True, "output.mp3"
+            path = f"output-{uuid.uuid4().hex}.mp3"
+            await edge_tts.Communicate(text, edge_voice_for(self.config.language)).save(path)
+            return True, path
         except Exception as exc:
             print(f"Error in text-to-speech conversion: {exc}")
             return False, None
@@ -154,6 +158,7 @@ class JarvisClient:
             "espeak": self._tts_espeak,
             "edge": self._tts_edge,
         }
+        gen = self._speech_state()["gen"]
         for engine in tts_engine_order(self.config.tts_engine, self.config.language):
             ok, path = await runners[engine](text)
             if ok and path:
@@ -161,17 +166,117 @@ class JarvisClient:
         else:
             print("Warning: all TTS engines failed; nothing spoken.")
             return
+        if self._speech_state()["gen"] != gen:
+            self._discard_audio_file(path)
+            return  # superseded by an interrupt during synthesis
         for command in player_commands(path):
+            proc = None
             try:
-                result = await asyncio.to_thread(
-                    subprocess.run, command, stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL, timeout=60,
+                proc = await asyncio.create_subprocess_exec(
+                    *command, stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL,
                 )
-                if result.returncode == 0:
-                    return
+                self._speech_state()["player"] = proc
+                await proc.wait()
+            except asyncio.CancelledError:
+                if proc is not None and proc.returncode is None:
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
+                self._discard_audio_file(path)
+                raise
             except Exception as exc:
                 print(f"Failed to play with {command}: {exc}")
+                continue
+            if self._speech_state()["gen"] != gen:
+                self._discard_audio_file(path)
+                return  # interrupted mid-playback; don't try other players
+            if proc is not None and proc.returncode == 0:
+                self._discard_audio_file(path)
+                return
         print("Warning: Could not play audio. Please ensure mpg123 or paplay is installed.")
+        self._discard_audio_file(path)
+
+    @staticmethod
+    def _discard_audio_file(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+    def _speech_state(self):
+        return self.__dict__.setdefault("_speech", {
+            "queue": None, "worker": None, "gen": 0, "player": None, "speaking": False,
+        })
+
+    def _queue_speech(self, text):
+        """Enqueue a sentence for the background speech worker.
+
+        Never blocks the listening/collecting loop, so a wake word
+        during playback is still detected promptly.
+        """
+        if not text or not text.strip():
+            return
+        state = self._speech_state()
+        if state["queue"] is None:
+            state["queue"] = asyncio.Queue()
+        worker = state["worker"]
+        if worker is None or worker.done():
+            state["worker"] = asyncio.create_task(self._speech_worker_loop())
+        state["queue"].put_nowait((text, state["gen"]))
+
+    async def _speech_worker_loop(self):
+        """Speak queued sentences one at a time, dropping superseded ones."""
+        state = self._speech_state()
+        task = asyncio.current_task()
+        while True:
+            text, gen = await state["queue"].get()
+            if gen != state["gen"]:
+                continue
+            state["speaking"] = True
+            try:
+                await self.text_to_speech(text)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                print(f"Speech error: {exc}")
+            finally:
+                # Only clear the flag if this worker is still current;
+                # a cancelled worker must not clobber its replacement.
+                if state["worker"] is task:
+                    state["speaking"] = False
+
+    def _cancel_speech(self):
+        """Stop all current and queued speech (called on interrupt)."""
+        state = self._speech_state()
+        state["gen"] += 1
+        if state["queue"] is not None:
+            while not state["queue"].empty():
+                state["queue"].get_nowait()
+        proc = state.get("player")
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        worker = state["worker"]
+        if worker is not None and not worker.done():
+            worker.cancel()
+            # Replace synchronously: the next _queue_speech must not
+            # enqueue into a worker that is being cancelled.
+            state["worker"] = None
+
+    async def _drain_speech(self, timeout=30.0):
+        """Wait until the speech queue is empty and nothing is playing."""
+        state = self._speech_state()
+        if state["queue"] is None:
+            return
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if state["queue"].empty() and not state["speaking"]:
+                return
+            await asyncio.sleep(0.05)
 
     def _start_audio(self):
         if not self.stream.is_active():
@@ -328,6 +433,7 @@ class JarvisClient:
                 samples = pcm_to_int16_array(chunk)
                 predictions = await asyncio.to_thread(self.oww_model.predict, samples)
                 if detector.feed(predictions, self.wake_word_key):
+                    self._cancel_speech()
                     try:
                         follow_up = await self._record_prompt()
                     except Exception as exc:
@@ -372,7 +478,7 @@ class JarvisClient:
                     print(data.get("content", ""), end="", flush=True)
                     first_token = False
                     for sentence in buffer.feed(data.get("content", "")):
-                        await self.text_to_speech(sentence)
+                        self._queue_speech(sentence)
         finally:
             stop_event.set()
             animation.cancel()
@@ -387,7 +493,7 @@ class JarvisClient:
         if not interrupted:
             tail = buffer.flush()
             if tail:
-                await self.text_to_speech(tail)
+                self._queue_speech(tail)
         return ""
 
     async def _collect_response(self, websocket, prompt=""):
@@ -402,6 +508,7 @@ class JarvisClient:
         while True:
             follow_up = await self._collect_one(websocket)
             if not follow_up:
+                await self._drain_speech()
                 return
             current = combine_prompts(current, follow_up)
             print(f"Interrupted; combined prompt: {current}")
@@ -419,7 +526,7 @@ class JarvisClient:
                 data = parse_message(await asyncio.wait_for(websocket.recv(), timeout=2.0))
                 if data and data.get("type") in ("response_token", "system_info"):
                     print(f"Server: {data.get('content', '')}")
-                    await self.text_to_speech(data.get("content", ""))
+                    self._queue_speech(data.get("content", ""))
             except asyncio.TimeoutError:
                 pass
 
@@ -455,6 +562,7 @@ class JarvisClient:
                     diag_rms_sum = 0
                 if detector.feed(predictions, self.wake_word_key):
                     print("Wake word detected!")
+                    self._cancel_speech()
                     prompt = await self._record_prompt()
                     detector.reset()
                     if not prompt:
@@ -462,7 +570,7 @@ class JarvisClient:
                         continue
                     print(f"You: {prompt}")
                     if self.config.vision_enabled and "what do you see" in prompt.lower():
-                        await self.text_to_speech(await self._ask_vision())
+                        self._queue_speech(await self._ask_vision())
                         continue
                     await websocket.send(encode_prompt(prompt))
                     await self._collect_response(websocket, prompt)
