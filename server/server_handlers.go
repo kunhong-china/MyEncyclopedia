@@ -158,6 +158,10 @@ promptLoop:
 				s.cleanupClient(conn)
 				return
 			case next := <-msgChan:
+				if next.Type == "ping" {
+					// Client keepalive; must not interrupt the agent.
+					continue
+				}
 				if next.Type == "prompt" {
 					pending = &next
 				}

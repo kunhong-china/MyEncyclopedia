@@ -385,6 +385,31 @@ class InterruptTests(unittest.TestCase):
         self.assertEqual(spoken, ["Sunny in Sydney."])
 
 
+class KeepaliveTests(unittest.TestCase):
+    def test_keepalive_pings_and_stops_on_send_error(self):
+        client = object.__new__(client_main.JarvisClient)
+        client.config = client_main.parse_config({})
+        client.config.keepalive_interval = 0.01
+        sent = []
+
+        class FakeSocket:
+            closed = False
+            async def send(self, data):
+                sent.append(json.loads(data))
+                if len(sent) >= 3:
+                    raise ConnectionError("closed")
+
+        async def run():
+            await asyncio.wait_for(client._keepalive(FakeSocket()), timeout=2.0)
+
+        asyncio.run(run())
+        self.assertEqual(sent, [{"type": "ping", "content": ""}] * 3)
+
+    def test_encode_ping(self):
+        self.assertEqual(json.loads(client_main.encode_ping()),
+                         {"type": "ping", "content": ""})
+
+
 class InterruptDuringSpeechTests(unittest.TestCase):
     def test_interrupt_stops_in_progress_speech(self):
         # A sentence is mid-playback (blocked TTS) when the wake word

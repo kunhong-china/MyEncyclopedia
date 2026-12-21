@@ -132,6 +132,62 @@ func TestToolUseLabel(t *testing.T) {
 	}
 }
 
+func TestPingDuringAgentPhaseDoesNotInterrupt(t *testing.T) {
+	// Slow /api/chat so the ping lands while the agent phase is
+	// still running; the answer must still stream through.
+	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/chat":
+			time.Sleep(300 * time.Millisecond)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"message":{"role":"assistant","content":"hi"},"done":true}`))
+		case "/api/generate":
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			for _, line := range []OllamaResponse{
+				{Response: "It is ", Done: false},
+				{Response: "sunny.", Done: true},
+			} {
+				_ = json.NewEncoder(w).Encode(line)
+			}
+		}
+	}))
+	defer ollama.Close()
+
+	server := NewServer(ollama.URL, "test-model")
+	app := httptest.NewServer(newRouter(server, NewScheduler()))
+	defer app.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(app.URL, "http")+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	if err := conn.WriteJSON(Message{Type: "prompt", Content: "Tell me a joke"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.WriteJSON(Message{Type: "ping", Content: ""}); err != nil {
+		t.Fatal(err)
+	}
+	var spoken string
+	for {
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		var msg Message
+		if err := conn.ReadJSON(&msg); err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		if msg.Type == "response_token" {
+			spoken += msg.Content
+		}
+		if msg.Type == "response_done" {
+			break
+		}
+	}
+	if spoken != "It is sunny." {
+		t.Fatalf("spoken = %q, want %q (ping must not interrupt)", spoken, "It is sunny.")
+	}
+}
+
 func TestAgentLoopSendsToolUseBeforeTokens(t *testing.T) {
 	var recorded string
 	ollama := chatMock(t, `{"message":{"role":"assistant","content":"","tool_calls":[

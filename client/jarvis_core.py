@@ -27,6 +27,9 @@ class ClientConfig:
     stt_model_size: str = "base"
     recording_duration: float = 5.0
     reconnect_delay: float = 5.0
+    # Application-level ping: the server drops connections idle for
+    # 5 minutes, so the client pings well before that while listening.
+    keepalive_interval: float = 30.0
     response_idle_timeout: float = 15.0
     response_first_token_timeout: float = 90.0
     vad_rms_threshold: float = 0.0  # 0 => adaptive (calibrate from noise floor)
@@ -69,6 +72,7 @@ def parse_config(env):
         stt_model_size=str(env.get("STT_MODEL_SIZE", ClientConfig.stt_model_size)),
         recording_duration=_as_float(env, "RECORDING_DURATION", 5.0),
         reconnect_delay=_as_float(env, "RECONNECT_DELAY", 5.0),
+        keepalive_interval=_as_float(env, "KEEPALIVE_INTERVAL", 30.0),
         response_idle_timeout=_as_float(env, "RESPONSE_IDLE_TIMEOUT", 15.0),
         response_first_token_timeout=_as_float(env, "RESPONSE_FIRST_TOKEN_TIMEOUT", 90.0),
         vad_rms_threshold=_as_float(env, "VAD_RMS_THRESHOLD", 0.0),
@@ -87,6 +91,7 @@ def parse_config(env):
     cfg.wake_word_confirm = max(1, cfg.wake_word_confirm)
     cfg.recording_duration = max(0.1, cfg.recording_duration)
     cfg.reconnect_delay = max(0.0, cfg.reconnect_delay)
+    cfg.keepalive_interval = max(1.0, cfg.keepalive_interval)
     return cfg
 
 
@@ -229,6 +234,10 @@ def encode_prompt(text):
 
 def encode_cancel():
     return json.dumps({"type": "cancel", "content": ""})
+
+
+def encode_ping():
+    return json.dumps({"type": "ping", "content": ""})
 
 
 def combine_prompts(first, second):

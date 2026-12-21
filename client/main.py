@@ -23,6 +23,7 @@ from jarvis_core import (
     combine_prompts,
     edge_voice_for,
     encode_cancel,
+    encode_ping,
     espeak_voice_for,
     player_commands,
     piper_command,
@@ -547,6 +548,18 @@ class JarvisClient:
             print(f"Interrupted; combined prompt: {current}")
             await websocket.send(encode_prompt(current))
 
+    async def _keepalive(self, websocket):
+        """Ping the server periodically so idle listening doesn't trip
+        its 5-minute read deadline. Exits on close or send error."""
+        while True:
+            await asyncio.sleep(self.config.keepalive_interval)
+            if getattr(websocket, "closed", False):
+                return
+            try:
+                await websocket.send(encode_ping())
+            except Exception:
+                return
+
     async def _session(self):
         from websockets import connect
 
@@ -554,6 +567,10 @@ class JarvisClient:
         # Disable client keepalive pings: the Go server's synchronous
         # ReadJSON loop can miss the ping deadline and drop the session.
         async with connect(self.config.server_url, ping_interval=None, ping_timeout=None) as websocket:
+            # Application-level keepalive: the server drops connections
+            # idle for 5 minutes, and listening sends nothing. The task
+            # exits on its own when the connection closes.
+            asyncio.create_task(self._keepalive(websocket))
             # Optional cached briefing pushed on connect.
             try:
                 data = parse_message(await asyncio.wait_for(websocket.recv(), timeout=2.0))
