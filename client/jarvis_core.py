@@ -17,6 +17,13 @@ class ClientConfig:
     server_url: str = "ws://localhost:8080/ws"
     wake_word: str = "jarvis"
     wake_word_threshold: float = 0.5
+    # Sensitivity in noise: a score at/above low_threshold for
+    # confirm_chunks consecutive chunks also triggers detection.
+    wake_word_low_threshold: float = 0.3
+    wake_word_confirm: int = 2
+    # Conversation language: "en" or "zh" (Mandarin). The wake word
+    # stays English ("Hey Jarvis"); only STT/TTS/replies change.
+    language: str = "en"
     stt_model_size: str = "base"
     recording_duration: float = 5.0
     reconnect_delay: float = 5.0
@@ -33,7 +40,8 @@ class ClientConfig:
     # falls back to the online edge-tts service; "piper", "espeak", or
     # "edge" force a single engine. Local first avoids edge-tts 503s.
     tts_engine: str = "auto"
-    tts_voice: str = "en_US-lessac-medium"
+    # Empty = per-language default (see default_piper_voice).
+    tts_voice: str = ""
     piper_voice_path: str = ""
 
 
@@ -55,6 +63,9 @@ def parse_config(env):
         server_url=str(env.get("JARVIS_SERVER_URL", ClientConfig.server_url)),
         wake_word=str(env.get("WAKE_WORD", ClientConfig.wake_word)),
         wake_word_threshold=_as_float(env, "WAKE_WORD_THRESHOLD", 0.5),
+        wake_word_low_threshold=_as_float(env, "WAKE_WORD_LOW_THRESHOLD", 0.3),
+        wake_word_confirm=int(_as_float(env, "WAKE_WORD_CONFIRM", 2)),
+        language=normalize_language(env.get("LANGUAGE", "en")),
         stt_model_size=str(env.get("STT_MODEL_SIZE", ClientConfig.stt_model_size)),
         recording_duration=_as_float(env, "RECORDING_DURATION", 5.0),
         reconnect_delay=_as_float(env, "RECONNECT_DELAY", 5.0),
@@ -68,13 +79,69 @@ def parse_config(env):
         vad_silence_duration=_as_float(env, "VAD_SILENCE_DURATION", 1.0),
         vision_enabled=_as_bool(env, "VISION_ENABLED", False),
         tts_engine=str(env.get("TTS_ENGINE", "auto")).strip().lower() or "auto",
-        tts_voice=str(env.get("TTS_VOICE", "en_US-lessac-medium")).strip() or "en_US-lessac-medium",
+        tts_voice=str(env.get("TTS_VOICE", "")).strip(),
         piper_voice_path=str(env.get("PIPER_VOICE", "")).strip(),
     )
     cfg.wake_word_threshold = min(1.0, max(0.0, cfg.wake_word_threshold))
+    cfg.wake_word_low_threshold = min(cfg.wake_word_threshold, max(0.0, cfg.wake_word_low_threshold))
+    cfg.wake_word_confirm = max(1, cfg.wake_word_confirm)
     cfg.recording_duration = max(0.1, cfg.recording_duration)
     cfg.reconnect_delay = max(0.0, cfg.reconnect_delay)
     return cfg
+
+
+_ZH_ALIASES = {"zh", "zh-cn", "zh_cn", "chinese", "mandarin", "中文"}
+
+
+def normalize_language(value):
+    """Map LANGUAGE env values to "zh" (Mandarin) or "en"."""
+    return "zh" if str(value).strip().lower() in _ZH_ALIASES else "en"
+
+
+def default_piper_voice(language):
+    return "zh_CN-huayan-medium" if normalize_language(language) == "zh" else "en_US-lessac-medium"
+
+
+def edge_voice_for(language):
+    return "zh-CN-XiaoxiaoNeural" if normalize_language(language) == "zh" else "en-US-GuyNeural"
+
+
+def espeak_voice_for(language):
+    return "zh" if normalize_language(language) == "zh" else "en"
+
+
+class WakeWordDetector:
+    """Stateful wake-word detection tuned for noisy rooms.
+
+    A score at/above the high threshold triggers immediately. In
+    noise the wake word often only reaches a lower score, so a score
+    at/above low_threshold for confirm_chunks consecutive chunks
+    (160 ms at 80 ms/chunk) also triggers; a dip below the low
+    threshold resets the streak.
+    """
+
+    def __init__(self, threshold=0.5, low_threshold=0.3, confirm_chunks=2):
+        self.threshold = threshold
+        self.low_threshold = min(threshold, low_threshold)
+        self.confirm_chunks = max(1, confirm_chunks)
+        self._streak = 0
+
+    def reset(self):
+        self._streak = 0
+
+    def feed(self, predictions, wake_word):
+        score = float(predictions.get(wake_word, 0.0)) if isinstance(predictions, dict) else 0.0
+        if score >= self.threshold:
+            self._streak = 0
+            return True
+        if score >= self.low_threshold:
+            self._streak += 1
+            if self._streak >= self.confirm_chunks:
+                self._streak = 0
+                return True
+            return False
+        self._streak = 0
+        return False
 
 
 def wake_word_detected(predictions, wake_word, threshold):
@@ -135,7 +202,7 @@ def strip_wake_word(text):
         cleaned = stripped
 
 
-def transcribe_frames(transcriber, frames, sample_rate=16000):
+def transcribe_frames(transcriber, frames, sample_rate=16000, language="en"):
     """Transcribe PCM frames with a faster-whisper-style model.
 
     `transcriber` is any object with transcribe(wav_bytes, ...) returning
@@ -145,7 +212,7 @@ def transcribe_frames(transcriber, frames, sample_rate=16000):
     if not frames:
         return ""
     wav_bytes = pcm_frames_to_wav_bytes(frames, sample_rate)
-    segments, _info = transcriber.transcribe(io.BytesIO(wav_bytes))
+    segments, _info = transcriber.transcribe(io.BytesIO(wav_bytes), language=language)
     parts = []
     for segment in segments:
         text = getattr(segment, "text", None)
@@ -261,9 +328,8 @@ def resolve_piper_voice(cfg):
     if cfg.piper_voice_path:
         return cfg.piper_voice_path
     import os
-    return os.path.expanduser(
-        f"~/.local/share/piper/{cfg.tts_voice}.onnx"
-    )
+    voice = cfg.tts_voice or default_piper_voice(cfg.language)
+    return os.path.expanduser(f"~/.local/share/piper/{voice}.onnx")
 
 
 def piper_command(voice_path, output_path):
@@ -271,9 +337,9 @@ def piper_command(voice_path, output_path):
     return ["piper", "--model", voice_path, "--output_file", output_path]
 
 
-def espeak_command(binary, output_path, text):
+def espeak_command(binary, output_path, text, voice="en"):
     """espeak/espeak-ng argv writing WAV to output_path."""
-    return [binary, "-v", "en", "-w", output_path, text]
+    return [binary, "-v", voice, "-w", output_path, text]
 
 
 def player_commands(path="output.mp3"):

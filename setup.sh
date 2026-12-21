@@ -92,7 +92,13 @@ setup_client() {
     # Local TTS (Piper): download the voice model once so speech works
     # offline and never hits the edge-tts 503s. Layout:
     #   https://huggingface.co/rhasspy/piper-voices/resolve/main/<lang>/<lang_region>/<voice>/<voice>.onnx
-    PIPER_VOICE="${PIPER_VOICE:-en_US-lessac-medium}"
+    if [ -z "${PIPER_VOICE:-}" ]; then
+        if [ "${LANGUAGE:-en}" = "zh" ]; then
+            PIPER_VOICE="zh_CN-huayan-medium"
+        else
+            PIPER_VOICE="en_US-lessac-medium"
+        fi
+    fi
     VOICE_DIR="$HOME/.local/share/piper"
     if [ ! -f "$VOICE_DIR/$PIPER_VOICE.onnx" ]; then
         IFS='-' read -ra _PIPER_PARTS <<< "$PIPER_VOICE"

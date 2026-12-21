@@ -190,7 +190,7 @@ func augmentPromptWithResults(prompt string, results []string) string {
 	var b strings.Builder
 	b.WriteString("You are Project Jarvis, a helpful, child-friendly AI assistant. ")
 	b.WriteString("Answer the user's question using the tool results below. ")
-	b.WriteString("Do not invent facts that are not in the results. Keep the answer under 120 words.\n\n")
+	b.WriteString("Do not invent facts that are not in the results. Keep the answer under 120 words. Reply in the same language as the user's question.\n\n")
 	b.WriteString("User question: " + prompt + "\n\nTool results:\n")
 	for i, result := range results {
 		fmt.Fprintf(&b, "\n--- Result %d ---\n%s\n", i+1, result)

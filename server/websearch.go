@@ -276,7 +276,7 @@ func (s *Server) webSearchPrompt(ctx context.Context, prompt string) (string, bo
 	var b strings.Builder
 	b.WriteString("You are Project Jarvis, a helpful, child-friendly AI assistant. ")
 	b.WriteString("Answer the user's question using ONLY the web search results below. ")
-	b.WriteString("Do not invent facts that are not in the results. Keep the answer under 120 words.\n\n")
+	b.WriteString("Do not invent facts that are not in the results. Keep the answer under 120 words. Reply in the same language as the user's question.\n\n")
 	b.WriteString("User question: " + prompt + "\n\nWeb search results:\n")
 	for i, result := range results {
 		fmt.Fprintf(&b, "%d. %s - %s (%s)\n", i+1, result.Title, result.Snippet, result.URL)

@@ -17,8 +17,10 @@ class FakeTranscriber:
     def __init__(self, segments):
         self.segments = segments
         self.saw_wav = False
+        self.language = None
 
-    def transcribe(self, source):
+    def transcribe(self, source, language=None):
+        self.language = language
         self.saw_wav = source.read(4) == b"RIFF"
         return iter(self.segments), object()
 
@@ -146,7 +148,8 @@ class TTSTests(unittest.TestCase):
     def test_tts_config_defaults(self):
         cfg = core.parse_config({})
         self.assertEqual(cfg.tts_engine, "auto")
-        self.assertEqual(cfg.tts_voice, "en_US-lessac-medium")
+        self.assertEqual(cfg.tts_voice, "")  # per-language default
+        self.assertEqual(cfg.language, "en")
         self.assertEqual(cfg.piper_voice_path, "")
 
     def test_tts_config_from_env(self):
@@ -167,6 +170,8 @@ class TTSTests(unittest.TestCase):
     def test_resolve_piper_voice(self):
         self.assertEqual(core.resolve_piper_voice(core.parse_config({})),
                          os.path.expanduser("~/.local/share/piper/en_US-lessac-medium.onnx"))
+        self.assertEqual(core.resolve_piper_voice(core.parse_config({"LANGUAGE": "zh"})),
+                         os.path.expanduser("~/.local/share/piper/zh_CN-huayan-medium.onnx"))
         self.assertEqual(
             core.resolve_piper_voice(core.parse_config({"PIPER_VOICE": "/opt/voice.onnx"})),
             "/opt/voice.onnx")
@@ -176,6 +181,8 @@ class TTSTests(unittest.TestCase):
                          ["piper", "--model", "/v.onnx", "--output_file", "output.wav"])
         self.assertEqual(core.espeak_command("espeak-ng", "output.wav", "hi"),
                          ["espeak-ng", "-v", "en", "-w", "output.wav", "hi"])
+        self.assertEqual(core.espeak_command("espeak-ng", "output.wav", "你好", "zh"),
+                         ["espeak-ng", "-v", "zh", "-w", "output.wav", "你好"])
         # ALSA-first so TTS plays on a bare TTY without a PulseAudio session.
         self.assertEqual(core.player_commands("output.wav")[0], ["aplay", "-q", "output.wav"])
         self.assertEqual(core.player_commands()[0], ["mpg123", "-o", "alsa", "-q", "output.mp3"])
@@ -234,3 +241,58 @@ class StripWakeWordTests(unittest.TestCase):
         self.assertEqual(core.strip_wake_word("Can you tell it according to a kid?"),
                          "Can you tell it according to a kid?")
         self.assertEqual(core.strip_wake_word(""), "")
+
+
+class LanguageTests(unittest.TestCase):
+    def test_normalize_language(self):
+        for value in ("zh", "ZH", "zh-CN", "zh_cn", "chinese", "mandarin", "中文"):
+            self.assertEqual(core.normalize_language(value), "zh")
+        for value in ("en", "english", "", "fr"):
+            self.assertEqual(core.normalize_language(value), "en")
+
+    def test_voice_defaults_per_language(self):
+        self.assertEqual(core.default_piper_voice("en"), "en_US-lessac-medium")
+        self.assertEqual(core.default_piper_voice("zh"), "zh_CN-huayan-medium")
+        self.assertEqual(core.edge_voice_for("en"), "en-US-GuyNeural")
+        self.assertEqual(core.edge_voice_for("zh"), "zh-CN-XiaoxiaoNeural")
+        self.assertEqual(core.espeak_voice_for("en"), "en")
+        self.assertEqual(core.espeak_voice_for("zh"), "zh")
+
+    def test_explicit_tts_voice_wins_over_language_default(self):
+        cfg = core.parse_config({"LANGUAGE": "zh", "TTS_VOICE": "zh_CN-chaowen-medium"})
+        self.assertEqual(core.resolve_piper_voice(cfg),
+                         os.path.expanduser("~/.local/share/piper/zh_CN-chaowen-medium.onnx"))
+
+    def test_transcribe_frames_passes_language(self):
+        transcriber = FakeTranscriber([FakeSegment("你好")])
+        result = core.transcribe_frames(transcriber, [b"\x00\x00" * 160], language="zh")
+        self.assertEqual(result, "你好")
+        self.assertEqual(transcriber.language, "zh")
+
+
+class WakeWordDetectorTests(unittest.TestCase):
+    def test_high_score_triggers_immediately(self):
+        d = core.WakeWordDetector(threshold=0.5, low_threshold=0.3, confirm_chunks=2)
+        self.assertTrue(d.feed({"hey_jarvis_v0.1": 0.9}, "hey_jarvis_v0.1"))
+
+    def test_low_scores_need_consecutive_confirm(self):
+        d = core.WakeWordDetector(threshold=0.5, low_threshold=0.3, confirm_chunks=2)
+        self.assertFalse(d.feed({"hey_jarvis_v0.1": 0.35}, "hey_jarvis_v0.1"))
+        self.assertTrue(d.feed({"hey_jarvis_v0.1": 0.35}, "hey_jarvis_v0.1"))
+
+    def test_dip_below_low_threshold_resets_streak(self):
+        d = core.WakeWordDetector(threshold=0.5, low_threshold=0.3, confirm_chunks=2)
+        self.assertFalse(d.feed({"hey_jarvis_v0.1": 0.4}, "hey_jarvis_v0.1"))
+        self.assertFalse(d.feed({"hey_jarvis_v0.1": 0.1}, "hey_jarvis_v0.1"))
+        self.assertFalse(d.feed({"hey_jarvis_v0.1": 0.4}, "hey_jarvis_v0.1"))
+
+    def test_reset_clears_streak(self):
+        d = core.WakeWordDetector(threshold=0.5, low_threshold=0.3, confirm_chunks=2)
+        self.assertFalse(d.feed({"hey_jarvis_v0.1": 0.4}, "hey_jarvis_v0.1"))
+        d.reset()
+        self.assertFalse(d.feed({"hey_jarvis_v0.1": 0.4}, "hey_jarvis_v0.1"))
+
+    def test_missing_key_or_bad_input_is_quiet(self):
+        d = core.WakeWordDetector()
+        self.assertFalse(d.feed({}, "hey_jarvis_v0.1"))
+        self.assertFalse(d.feed(None, "hey_jarvis_v0.1"))

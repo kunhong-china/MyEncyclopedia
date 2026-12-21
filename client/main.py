@@ -20,16 +20,18 @@ from jarvis_core import (
     parse_message,
     clean_spoken_text,
     combine_prompts,
+    edge_voice_for,
     encode_cancel,
+    espeak_voice_for,
     player_commands,
     piper_command,
     strip_wake_word,
+    WakeWordDetector,
     espeak_command,
     resolve_piper_voice,
     tts_engine_order,
     transcribe_frames,
     EnergyVAD,
-    wake_word_detected,
     wakeword_registry_name,
     select_input_device,
     pcm_to_int16_array,
@@ -122,7 +124,8 @@ class JarvisClient:
         if not binary:
             return False, None
         if await self._run_local_tts(
-            espeak_command(binary, "output.wav", text), text, input_text=False
+            espeak_command(binary, "output.wav", text, espeak_voice_for(self.config.language)),
+            text, input_text=False,
         ):
             return True, "output.wav"
         return False, None
@@ -131,7 +134,7 @@ class JarvisClient:
         """Online Microsoft Edge TTS (last resort; can return 503)."""
         import edge_tts
         try:
-            await edge_tts.Communicate(text, "en-US-GuyNeural").save("output.mp3")
+            await edge_tts.Communicate(text, edge_voice_for(self.config.language)).save("output.mp3")
             return True, "output.mp3"
         except Exception as exc:
             print(f"Error in text-to-speech conversion: {exc}")
@@ -211,7 +214,8 @@ class JarvisClient:
                 break
         if not vad.speech_seen:
             return ""
-        text = await asyncio.to_thread(transcribe_frames, self.stt_model, frames, 16000)
+        text = await asyncio.to_thread(
+            transcribe_frames, self.stt_model, frames, 16000, self.config.language)
         return strip_wake_word(text)
 
     async def _ask_vision(self):
@@ -291,6 +295,11 @@ class JarvisClient:
         first_token = True
         interrupted = False
         last_activity = time.monotonic()
+        detector = WakeWordDetector(
+            self.config.wake_word_threshold,
+            self.config.wake_word_low_threshold,
+            self.config.wake_word_confirm,
+        )
         try:
             while True:
                 try:
@@ -304,10 +313,7 @@ class JarvisClient:
                     continue
                 samples = pcm_to_int16_array(chunk)
                 predictions = await asyncio.to_thread(self.oww_model.predict, samples)
-                if wake_word_detected(
-                    predictions, self.wake_word_key,
-                    self.config.wake_word_threshold,
-                ):
+                if detector.feed(predictions, self.wake_word_key):
                     follow_up = await self._record_prompt()
                     if not follow_up:
                         print("No speech detected, continuing to wait...")
@@ -400,6 +406,11 @@ class JarvisClient:
                 pass
 
             self._start_audio()
+            detector = WakeWordDetector(
+                self.config.wake_word_threshold,
+                self.config.wake_word_low_threshold,
+                self.config.wake_word_confirm,
+            )
             diag_chunks = 0
             diag_max_score = 0.0
             diag_rms_sum = 0
@@ -418,12 +429,10 @@ class JarvisClient:
                     diag_chunks = 0
                     diag_max_score = 0.0
                     diag_rms_sum = 0
-                if wake_word_detected(
-                    predictions, self.wake_word_key,
-                    self.config.wake_word_threshold,
-                ):
+                if detector.feed(predictions, self.wake_word_key):
                     print("Wake word detected!")
                     prompt = await self._record_prompt()
+                    detector.reset()
                     if not prompt:
                         print("No speech detected, listening again...")
                         continue
