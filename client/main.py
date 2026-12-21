@@ -207,8 +207,22 @@ class JarvisClient:
         frames = []
         started = time.monotonic()
         vad.start(0.0)  # VAD tracks elapsed seconds
+        read_errors = 0
         while True:
-            chunk = await asyncio.to_thread(self._read_chunk)
+            try:
+                chunk = await asyncio.to_thread(self._read_chunk)
+            except Exception as exc:
+                # Overflow/closed stream (e.g. another process grabbed
+                # the device): restart and keep recording instead of
+                # crashing the whole session.
+                print(f"Audio stream error while recording: {exc}; restarting...")
+                self._restart_audio_stream()
+                self._start_audio()
+                read_errors += 1
+                if read_errors > 3:
+                    return ""
+                continue
+            read_errors = 0
             frames.append(chunk)
             if vad.update(chunk, time.monotonic() - started) == "done":
                 break
@@ -314,7 +328,11 @@ class JarvisClient:
                 samples = pcm_to_int16_array(chunk)
                 predictions = await asyncio.to_thread(self.oww_model.predict, samples)
                 if detector.feed(predictions, self.wake_word_key):
-                    follow_up = await self._record_prompt()
+                    try:
+                        follow_up = await self._record_prompt()
+                    except Exception as exc:
+                        print(f"Follow-up recording failed: {exc}; continuing to wait...")
+                        continue
                     if not follow_up:
                         print("No speech detected, continuing to wait...")
                         continue
@@ -415,7 +433,13 @@ class JarvisClient:
             diag_max_score = 0.0
             diag_rms_sum = 0
             while True:
-                chunk = await asyncio.to_thread(self._read_chunk)
+                try:
+                    chunk = await asyncio.to_thread(self._read_chunk)
+                except Exception as exc:
+                    print(f"Audio stream error: {exc}; restarting...")
+                    self._restart_audio_stream()
+                    self._start_audio()
+                    continue
                 samples = pcm_to_int16_array(chunk)
                 predictions = await asyncio.to_thread(self.oww_model.predict, samples)
                 # Periodic mic/score diagnostics (every 5 s) so a dead

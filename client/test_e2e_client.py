@@ -103,6 +103,25 @@ class CollectResponseTests(unittest.TestCase):
 
 
 
+class RecordPromptResilienceTests(unittest.TestCase):
+    def test_transient_stream_errors_do_not_crash_recording(self):
+        client = object.__new__(client_main.JarvisClient)
+        client.config = client_main.parse_config({})
+        client.config.vad_no_speech_timeout = 0.2
+        calls = {"n": 0}
+
+        def flaky_read():
+            calls["n"] += 1
+            if calls["n"] <= 2:
+                raise IOError(-9981, "Input overflowed")
+            return b"\x00\x00" * 1280  # silence: VAD gives up fast
+
+        client._read_chunk = flaky_read
+        client._restart_audio_stream = lambda: None
+        client._start_audio = lambda: None
+        self.assertEqual(asyncio.run(client._record_prompt()), "")
+
+
 class TextToSpeechDispatchTests(unittest.TestCase):
     def _bare_client(self, **env):
         client = object.__new__(client_main.JarvisClient)
