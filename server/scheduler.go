@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"sync"
@@ -59,7 +60,7 @@ func (s *Scheduler) generateBriefing(client *OllamaClient) {
 	errChan := make(chan error, 1)
 
 	var fullResponse string
-	go client.Generate(prompt, tokenChan, errChan)
+	go client.Generate(context.Background(), prompt, tokenChan, errChan)
 
 loop:
 	for {

@@ -19,6 +19,8 @@ from jarvis_core import (
     parse_config,
     parse_message,
     clean_spoken_text,
+    combine_prompts,
+    encode_cancel,
     player_commands,
     piper_command,
     espeak_command,
@@ -256,25 +258,76 @@ class JarvisClient:
             except asyncio.TimeoutError:
                 pass
 
-    async def _collect_response(self, websocket):
-        """Consume response_token messages until response_done (or idle
-        timeout); speak complete sentences as they arrive. Shows an
-        animated 'Thinking...' indicator while waiting for the model."""
+    async def _drain_cancelled_response(self, websocket):
+        """Discard the rest of a cancelled stream.
+
+        The server ends a cancelled generation with response_done;
+        drain until it arrives (or a short timeout passes) so the
+        next collect starts on a clean message boundary.
+        """
+        deadline = time.monotonic() + min(self.config.response_idle_timeout, 5.0)
+        while time.monotonic() < deadline:
+            try:
+                raw = await asyncio.wait_for(websocket.recv(), timeout=0.2)
+            except asyncio.TimeoutError:
+                continue
+            if (parse_message(raw) or {}).get("type") == "response_done":
+                return
+
+    async def _collect_one(self, websocket):
+        """Collect one response while monitoring the mic for a wake word.
+
+        Interleaves 80 ms mic chunks (wake-word prediction) with short
+        websocket polls, so a wake word during the wait interrupts the
+        current response instead of being missed. Returns the follow-up
+        text when interrupted (after sending cancel and draining the
+        old stream), else "" on completion or timeout.
+        """
         buffer = SentenceBuffer()
         stop_event = asyncio.Event()
         status = ["Thinking"]
         animation = asyncio.create_task(self._thinking_animation(stop_event, status))
         first_token = True
+        interrupted = False
+        last_activity = time.monotonic()
         try:
             while True:
-                # A thinking model can take many seconds before its first
-                # token; only the gap *between* tokens should be short.
+                try:
+                    chunk = await asyncio.to_thread(self._read_chunk)
+                except Exception as exc:
+                    # Overflow/closed stream (mic not drained while
+                    # speaking): restart and keep collecting.
+                    print(f"Audio stream error: {exc}; restarting...")
+                    self._restart_audio_stream()
+                    self._start_audio()
+                    continue
+                samples = pcm_to_int16_array(chunk)
+                predictions = await asyncio.to_thread(self.oww_model.predict, samples)
+                if wake_word_detected(
+                    predictions, self.wake_word_key,
+                    self.config.wake_word_threshold,
+                ):
+                    follow_up = await self._record_prompt()
+                    if not follow_up:
+                        print("No speech detected, continuing to wait...")
+                        continue
+                    print(f"You: {follow_up}")
+                    await websocket.send(encode_cancel())
+                    await self._drain_cancelled_response(websocket)
+                    interrupted = True
+                    return follow_up
                 timeout = (self.config.response_first_token_timeout if first_token
                            else self.config.response_idle_timeout)
-                try:
-                    raw = await asyncio.wait_for(websocket.recv(), timeout=timeout)
-                except asyncio.TimeoutError:
+                if time.monotonic() - last_activity >= timeout:
                     break
+                try:
+                    raw = await asyncio.wait_for(
+                        websocket.recv(),
+                        timeout=min(0.4, max(timeout - (time.monotonic() - last_activity), 0.0)),
+                    )
+                except asyncio.TimeoutError:
+                    continue
+                last_activity = time.monotonic()
                 data = parse_message(raw)
                 if not data:
                     continue
@@ -302,9 +355,30 @@ class JarvisClient:
                 pass
             if first_token:
                 print()  # clear the Thinking... line
-        tail = buffer.flush()
-        if tail:
-            await self.text_to_speech(tail)
+        # Flush the tail only on a completed response; an interrupted
+        # partial answer is discarded in favour of the combined prompt.
+        if not interrupted:
+            tail = buffer.flush()
+            if tail:
+                await self.text_to_speech(tail)
+        return ""
+
+    async def _collect_response(self, websocket, prompt=""):
+        """Collect the answer to prompt, interruptibly.
+
+        If a wake word interrupts the wait, the follow-up voice input
+        is concatenated onto the original prompt, the old generation
+        is cancelled, and the answer to the combined prompt is
+        collected instead. Repeat interruptions keep concatenating.
+        """
+        current = prompt
+        while True:
+            follow_up = await self._collect_one(websocket)
+            if not follow_up:
+                return
+            current = combine_prompts(current, follow_up)
+            print(f"Interrupted; combined prompt: {current}")
+            await websocket.send(encode_prompt(current))
 
     async def _session(self):
         from websockets import connect
@@ -355,7 +429,7 @@ class JarvisClient:
                         await self.text_to_speech(await self._ask_vision())
                         continue
                     await websocket.send(encode_prompt(prompt))
-                    await self._collect_response(websocket)
+                    await self._collect_response(websocket, prompt)
 
     async def listen_and_process(self):
         """Connect, serve prompts, and reconnect (with delay) on failure."""

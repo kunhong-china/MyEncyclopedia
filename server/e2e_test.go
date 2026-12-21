@@ -83,3 +83,66 @@ func TestEndToEndPromptThenToolThenDisconnect(t *testing.T) {
 		t.Fatalf("clientCount = %d after disconnect", server.clientCount())
 	}
 }
+
+func TestCancelInterruptsSlowGeneration(t *testing.T) {
+	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		flusher, _ := w.(http.Flusher)
+		for i := 0; i < 50; i++ { // slow stream: one token per 150 ms
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(150 * time.Millisecond):
+			}
+			_ = json.NewEncoder(w).Encode(OllamaResponse{Response: "slow ", Done: false})
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+	}))
+	defer ollama.Close()
+
+	server := NewServer(ollama.URL, "test-model")
+	app := httptest.NewServer(newRouter(server, NewScheduler()))
+	defer app.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(app.URL, "http")+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	readOne := func() Message {
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		var msg Message
+		if err := conn.ReadJSON(&msg); err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		return msg
+	}
+
+	// Start a slow generation, get one token, then cancel.
+	if err := conn.WriteJSON(Message{Type: "prompt", Content: "Tell me a long story"}); err != nil {
+		t.Fatal(err)
+	}
+	if msg := readOne(); msg.Type != "response_token" || msg.Content != "slow " {
+		t.Fatalf("first message = %+v, want slow token", msg)
+	}
+	if err := conn.WriteJSON(Message{Type: "cancel", Content: ""}); err != nil {
+		t.Fatal(err)
+	}
+	// Cancelled stream must end with response_done, promptly.
+	if msg := readOne(); msg.Type != "response_done" {
+		t.Fatalf("after cancel = %+v, want response_done", msg)
+	}
+	// The next prompt is then answered (math fast path).
+	if err := conn.WriteJSON(Message{Type: "prompt", Content: "What is 9 * 9?"}); err != nil {
+		t.Fatal(err)
+	}
+	if msg := readOne(); msg.Type != "response_token" || msg.Content != "The answer is 81." {
+		t.Fatalf("math answer = %+v", msg)
+	}
+	if msg := readOne(); msg.Type != "response_done" {
+		t.Fatalf("after math = %+v, want response_done", msg)
+	}
+}

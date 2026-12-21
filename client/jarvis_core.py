@@ -135,6 +135,26 @@ def encode_prompt(text):
     return json.dumps({"type": "prompt", "content": text})
 
 
+def encode_cancel():
+    return json.dumps({"type": "cancel", "content": ""})
+
+
+def combine_prompts(first, second):
+    """Join an interrupted prompt with its follow-up voice input.
+
+    The later input is concatenated onto the original LLM input so
+    the model answers the combined request, e.g.
+    "What's the weather?" + "in Sydney" -> "What's the weather? in Sydney".
+    """
+    first = (first or "").strip()
+    second = (second or "").strip()
+    if not first:
+        return second
+    if not second:
+        return first
+    return f"{first} {second}"
+
+
 def parse_message(raw):
     """Parse one server message; return None for non-JSON / non-dict input."""
     try:

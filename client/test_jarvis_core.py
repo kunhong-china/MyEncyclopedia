@@ -201,3 +201,17 @@ class CleanSpokenTextTests(unittest.TestCase):
         self.assertEqual(core.clean_spoken_text(""), "")
         self.assertEqual(core.clean_spoken_text("**"), "")
         self.assertEqual(core.clean_spoken_text("Plain sentence."), "Plain sentence.")
+
+
+class CombinePromptsTests(unittest.TestCase):
+    def test_concatenates_follow_up(self):
+        self.assertEqual(core.combine_prompts("What's the weather?", "in Sydney"),
+                         "What's the weather? in Sydney")
+
+    def test_empty_sides(self):
+        self.assertEqual(core.combine_prompts("", "hello"), "hello")
+        self.assertEqual(core.combine_prompts("hello", ""), "hello")
+        self.assertEqual(core.combine_prompts("", ""), "")
+
+    def test_encode_cancel(self):
+        self.assertEqual(json.loads(core.encode_cancel()), {"type": "cancel", "content": ""})

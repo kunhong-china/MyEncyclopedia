@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -33,7 +34,10 @@ func NewOllamaClient(endpoint, model string) *OllamaClient {
 
 // Generate implements streaming response from Ollama with proper channel lifecycle management.
 // The output channel is always closed on function exit to signal completion to receivers.
-func (c *OllamaClient) Generate(prompt string, tokenChan chan<- string, errChan chan<- error) {
+// Generate streams tokens from Ollama, honouring ctx cancellation:
+// cancelling stops the HTTP request and returns promptly instead of
+// blocking forever on a token channel nobody reads.
+func (c *OllamaClient) Generate(ctx context.Context, prompt string, tokenChan chan<- string, errChan chan<- error) {
 	defer close(tokenChan) // Ensure channel is closed when generator completes
 
 	reqBody := OllamaRequest{
@@ -43,25 +47,40 @@ func (c *OllamaClient) Generate(prompt string, tokenChan chan<- string, errChan 
 	}
 
 	jsonBody, _ := json.Marshal(reqBody)
-	resp, err := http.Post(c.Endpoint+"/api/generate", "application/json", bytes.NewBuffer(jsonBody))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoint+"/api/generate", bytes.NewBuffer(jsonBody))
 	if err != nil {
-		errChan <- fmt.Errorf("failed to connect to Ollama: %w", err)
+		errChan <- fmt.Errorf("building Ollama request: %w", err)
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		if ctx.Err() == nil {
+			errChan <- fmt.Errorf("failed to connect to Ollama: %w", err)
+		}
 		return // Channel still closes via defer
 	}
 	defer resp.Body.Close()
 
 	decoder := json.NewDecoder(resp.Body)
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		var response OllamaResponse
 		if err := decoder.Decode(&response); err != nil {
-			if err == io.EOF {
-				break // Normal stream end, channel will close via defer
+			if err == io.EOF || ctx.Err() != nil {
+				break // Normal stream end / cancellation; channel closes via defer
 			}
 			errChan <- fmt.Errorf("error decoding Ollama stream: %w", err)
 			return // Channel still closes via defer
 		}
 
-		tokenChan <- response.Response
+		select {
+		case tokenChan <- response.Response:
+		case <-ctx.Done():
+			return
+		}
 		if response.Done {
 			break // Ollama signals stream complete, defer closes channel
 		}

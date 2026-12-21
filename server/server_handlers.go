@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
@@ -44,102 +45,145 @@ func (s *Server) handleWebSocketWithBriefing(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
-	// Main prompt handling loop
-	for {
-		// Reset read deadline for each message
-		conn.SetReadDeadline(time.Now().Add(5 * time.Minute))
+	// One background reader owns all conn reads for the life of the
+	// connection; the main loop owns all writes. That makes it possible
+	// to notice a "cancel" message while a generation is streaming.
+	msgChan := make(chan Message, 8)
+	readerDone := make(chan error, 1)
+	go func() {
+		for {
+			var msg Message
+			conn.SetReadDeadline(time.Now().Add(5 * time.Minute))
+			if err := conn.ReadJSON(&msg); err != nil {
+				readerDone <- err
+				return
+			}
+			msgChan <- msg
+		}
+	}()
 
+	var pending *Message
+promptLoop:
+	for {
 		var msg Message
-		err := conn.ReadJSON(&msg)
-		if err != nil {
-			log.Printf("📴 Client %s disconnected: %v", clientAddr, err)
-			break
+		if pending != nil {
+			msg = *pending
+			pending = nil
+		} else {
+			select {
+			case err := <-readerDone:
+				log.Printf("📴 Client %s disconnected: %v", clientAddr, err)
+				break promptLoop
+			case msg = <-msgChan:
+			}
 		}
 
-		if msg.Type == "prompt" {
-			log.Printf("💬 [%s] Prompt: %s", clientAddr, msg.Content)
-			if answer, ok := s.handleToolPrompt(msg.Content); ok {
-				log.Printf("🧰 [%s] Answered by tool: %s", clientAddr, msg.Content)
+		if msg.Type != "prompt" {
+			// Stray cancel with no active generation; nothing to do.
+			continue
+		}
+
+		log.Printf("💬 [%s] Prompt: %s", clientAddr, msg.Content)
+		if answer, ok := s.handleToolPrompt(msg.Content); ok {
+			log.Printf("🧰 [%s] Answered by tool: %s", clientAddr, msg.Content)
+			conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if err := conn.WriteJSON(Message{Type: "response_token", Content: answer}); err != nil {
+				s.unregisterClient(conn)
+				return
+			}
+			conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			_ = conn.WriteJSON(Message{Type: "response_done"})
+			continue
+		}
+
+		effectivePrompt := msg.Content
+		// Agent loop: let the model decide which tools it wants
+		// (web_search, wikipedia, math) instead of matching prompt
+		// strings. Each call is announced via a tool_use message so
+		// the client can show what is happening while thinking.
+		// Falls back to the plain prompt on error or no tool calls.
+		if calls, err := s.ollamaClient.ChatWithTools(msg.Content); err == nil && len(calls) > 0 {
+			var results []string
+			for _, call := range calls {
+				log.Printf("🧰 [%s] Tool: %s", clientAddr, toolUseLabel(call))
 				conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				if err := conn.WriteJSON(Message{Type: "response_token", Content: answer}); err != nil {
-					s.unregisterClient(conn)
+				if err := conn.WriteJSON(Message{Type: "tool_use", Content: toolUseLabel(call)}); err != nil {
+					log.Printf("❌ Write error to %s: %v", clientAddr, err)
+					s.cleanupClient(conn)
 					return
 				}
-				conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				_ = conn.WriteJSON(Message{Type: "response_done"})
-				continue
-			}
-
-			effectivePrompt := msg.Content
-			// Agent loop: let the model decide which tools it wants
-			// (web_search, wikipedia, math) instead of matching prompt
-			// strings. Each call is announced via a tool_use message so
-			// the client can show what is happening while thinking.
-			// Falls back to the plain prompt on error or no tool calls.
-			if calls, err := s.ollamaClient.ChatWithTools(msg.Content); err == nil && len(calls) > 0 {
-				var results []string
-				for _, call := range calls {
-					log.Printf("🧰 [%s] Tool: %s", clientAddr, toolUseLabel(call))
-					conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-					if err := conn.WriteJSON(Message{Type: "tool_use", Content: toolUseLabel(call)}); err != nil {
-						log.Printf("❌ Write error to %s: %v", clientAddr, err)
-						s.cleanupClient(conn)
-						return
-					}
-					if result, ok := s.executeToolCall(call); ok && result != "" {
-						results = append(results, result)
-					}
+				if result, ok := s.executeToolCall(call); ok && result != "" {
+					results = append(results, result)
 				}
-				if len(results) > 0 {
-					effectivePrompt = augmentPromptWithResults(msg.Content, results)
-				}
-			} else if augmented, ok := s.webSearchPrompt(msg.Content); ok {
-				// Safety net: the model declined to call a tool, but
-				// the prompt clearly needs fresh data (weather/news).
-				log.Printf("🌐 [%s] Web search used (intent fallback) for: %s", clientAddr, msg.Content)
-				effectivePrompt = augmented
 			}
+			if len(results) > 0 {
+				effectivePrompt = augmentPromptWithResults(msg.Content, results)
+			}
+		} else if augmented, ok := s.webSearchPrompt(msg.Content); ok {
+			// Safety net: the model declined to call a tool, but
+			// the prompt clearly needs fresh data (weather/news).
+			log.Printf("🌐 [%s] Web search used (intent fallback) for: %s", clientAddr, msg.Content)
+			effectivePrompt = augmented
+		}
 
-			tokenChan := make(chan string, 32)
-			errChan := make(chan error, 1)
+		tokenChan := make(chan string, 32)
+		errChan := make(chan error, 1)
+		genCtx, cancelGen := context.WithCancel(context.Background())
+		go s.ollamaClient.Generate(genCtx, effectivePrompt, tokenChan, errChan)
 
-			go s.ollamaClient.Generate(effectivePrompt, tokenChan, errChan)
-
-		streamLoop:
-			for {
-				select {
-				case token, ok := <-tokenChan:
-					if !ok {
-						log.Printf("✅ [%s] Response complete", clientAddr)
-						break streamLoop
-					}
-
-					respMsg := Message{Type: "response_token", Content: token}
-					conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-
-					if err := conn.WriteJSON(respMsg); err != nil {
-						log.Printf("❌ Write error to %s: %v", clientAddr, err)
-						s.cleanupClient(conn)
-						return
-					}
-
-				case err := <-errChan:
-					log.Printf("⚠️  [%s] Ollama error: %v", clientAddr, err)
-					errMsg := Message{
-						Type:    "system_info",
-						Content: fmt.Sprintf("I encountered an error: %v. Please try again.", err),
-					}
-					conn.WriteJSON(errMsg)
+	streamLoop:
+		for {
+			select {
+			case err := <-readerDone:
+				cancelGen()
+				log.Printf("📴 Client %s disconnected: %v", clientAddr, err)
+				s.cleanupClient(conn)
+				return
+			case next := <-msgChan:
+				switch next.Type {
+				case "cancel":
+					log.Printf("🛑 [%s] Generation cancelled by client", clientAddr)
+					cancelGen()
+					break streamLoop
+				case "prompt":
+					// Client sent a new prompt mid-stream (interrupt);
+					// handle it right after this stream's response_done.
+					pending = &next
+					log.Printf("⏭️  [%s] Prompt queued during generation", clientAddr)
+					cancelGen()
 					break streamLoop
 				}
-			}
-			// Tell the client this stream is finished so it can flush TTS.
-			if err := conn.WriteJSON(Message{Type: "response_done"}); err != nil {
-				log.Printf("Error sending response_done to %s: %v", clientAddr, err)
+			case token, ok := <-tokenChan:
+				if !ok {
+					log.Printf("✅ [%s] Response complete", clientAddr)
+					break streamLoop
+				}
+				conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+				if err := conn.WriteJSON(Message{Type: "response_token", Content: token}); err != nil {
+					log.Printf("❌ Write error to %s: %v", clientAddr, err)
+					cancelGen()
+					s.cleanupClient(conn)
+					return
+				}
+			case err := <-errChan:
+				log.Printf("⚠️  [%s] Ollama error: %v", clientAddr, err)
+				errMsg := Message{
+					Type:    "system_info",
+					Content: fmt.Sprintf("I encountered an error: %v. Please try again.", err),
+				}
+				conn.WriteJSON(errMsg)
+				break streamLoop
 			}
 		}
+		cancelGen()
+		// Tell the client this stream is finished so it can flush TTS.
+		// Sent on cancel too, so the client can resync on a clean boundary.
+		if err := conn.WriteJSON(Message{Type: "response_done"}); err != nil {
+			log.Printf("Error sending response_done to %s: %v", clientAddr, err)
+		}
 	}
-
+	// Reached only via the break above for a disconnect at the top of
+	// the loop; the streamLoop paths use return directly.
 	s.cleanupClient(conn)
 }
 

@@ -17,6 +17,10 @@ class FakeWebSocket:
         # delays[i] is slept after message i is consumed, giving the
         # thinking-animation task time to tick between messages.
         self._delays = list(delays) if delays else []
+        self.sent = []
+
+    async def send(self, data):
+        self.sent.append(json.loads(data))
 
     async def recv(self):
         if not self._messages:
@@ -25,6 +29,24 @@ class FakeWebSocket:
         if delay:
             await asyncio.sleep(delay)
         return json.dumps(self._messages.pop(0))
+
+
+def stub_mic(client, scores=None):
+    """Silent mic + fake wake-word model. scores maps 1-based predict
+    call numbers to the wake-word score returned for that call."""
+    from types import SimpleNamespace
+    client._read_chunk = lambda: b"\x00\x00" * 1280
+    calls = {"n": 0}
+
+    def predict(_arr):
+        calls["n"] += 1
+        if scores and calls["n"] in scores:
+            return {"hey_jarvis_v0.1": scores[calls["n"]]}
+        return {}
+
+    client.oww_model = SimpleNamespace(predict=predict)
+    client.wake_word_key = "hey_jarvis_v0.1"
+    return client
 
 
 class CollectResponseTests(unittest.TestCase):
@@ -36,7 +58,7 @@ class CollectResponseTests(unittest.TestCase):
             spoken.append(text)
 
         client.text_to_speech = fake_tts
-        return client
+        return stub_mic(client)
 
     def test_streamed_tokens_become_complete_sentences(self):
         spoken = []
@@ -47,7 +69,7 @@ class CollectResponseTests(unittest.TestCase):
             {"type": "response_token", "content": "are you?"},
             {"type": "response_done"},
         ])
-        asyncio.run(client._collect_response(ws))
+        asyncio.run(client._collect_response(ws, "Hello?"))
         self.assertEqual(spoken, ["Hello world.", "How are you?"])
 
     def test_tool_use_updates_thinking_label(self):
@@ -62,7 +84,7 @@ class CollectResponseTests(unittest.TestCase):
         ], delays=[0.35, 0.35])
         captured = io.StringIO()
         with contextlib.redirect_stdout(captured):
-            asyncio.run(client._collect_response(ws))
+            asyncio.run(client._collect_response(ws, "Hello?"))
         output = captured.getvalue()
         self.assertIn("Searching the web for: Sydney weather", output)
         self.assertEqual(output.count("Server:"), 1)
@@ -75,7 +97,7 @@ class CollectResponseTests(unittest.TestCase):
             {"type": "response_token", "content": "Just a fragment"},
             {"type": "response_done"},
         ])
-        asyncio.run(client._collect_response(ws))
+        asyncio.run(client._collect_response(ws, "Hello?"))
         self.assertEqual(spoken, ["Just a fragment"])
 
 
@@ -193,6 +215,40 @@ class AudioLifecycleTests(unittest.TestCase):
         self.assertEqual((stream.stops, stream.starts, stream.active), (1, 0, False))
 
 
+class InterruptTests(unittest.TestCase):
+    def test_wake_word_interrupts_and_combines_prompts(self):
+        spoken = []
+        client = object.__new__(client_main.JarvisClient)
+        client.config = client_main.parse_config({})
+        client.config.response_first_token_timeout = 2.0
+        client.config.response_idle_timeout = 2.0
+
+        async def fake_tts(text):
+            spoken.append(text)
+
+        client.text_to_speech = fake_tts
+        # Wake word fires on the 2nd chunk, after one partial token.
+        stub_mic(client, scores={2: 0.9})
+
+        async def fake_record():
+            return "in Sydney"
+
+        client._record_prompt = fake_record
+        ws = FakeWebSocket([
+            {"type": "response_token", "content": "Partial answer"},
+            {"type": "response_done"},  # drain of the cancelled stream
+            {"type": "response_token", "content": "Sunny in Sydney."},
+            {"type": "response_done"},
+        ])
+        asyncio.run(client._collect_response(ws, "What's the weather?"))
+        self.assertEqual(ws.sent, [
+            {"type": "cancel", "content": ""},
+            {"type": "prompt", "content": "What's the weather? in Sydney"},
+        ])
+        # The interrupted partial answer is never spoken.
+        self.assertEqual(spoken, ["Sunny in Sydney."])
+
+
 class SlowFirstTokenTests(unittest.TestCase):
     """Regression: muse_512k takes >10s before its first token; the
     client must not give up after the short inter-token idle timeout."""
@@ -207,7 +263,7 @@ class SlowFirstTokenTests(unittest.TestCase):
             spoken.append(text)
 
         client.text_to_speech = fake_tts
-        return client
+        return stub_mic(client)
 
     def test_waits_for_slow_first_token(self):
         class SlowSocket(FakeWebSocket):
@@ -220,7 +276,7 @@ class SlowFirstTokenTests(unittest.TestCase):
         spoken = []
         client = self._make_client(spoken, first_timeout=2.0, idle_timeout=0.05)
         asyncio.run(client._collect_response(
-            SlowSocket([{"type": "response_token", "content": "Hello there"}])))
+            SlowSocket([{"type": "response_token", "content": "Hello there"}]), "Hi"))
         self.assertEqual(spoken, ["Hello there"])
 
     def test_gives_up_when_first_token_never_arrives(self):
@@ -230,7 +286,7 @@ class SlowFirstTokenTests(unittest.TestCase):
 
         spoken = []
         client = self._make_client(spoken, first_timeout=0.05, idle_timeout=0.05)
-        asyncio.run(client._collect_response(DeadSocket()))
+        asyncio.run(client._collect_response(DeadSocket(), "Hi"))
         self.assertEqual(spoken, [])
 
 
@@ -262,13 +318,14 @@ class ThinkingIndicatorTests(unittest.TestCase):
             spoken.append(text)
 
         client.text_to_speech = fake_tts
+        stub_mic(client)
         buffer = io.StringIO()
         with redirect_stdout(buffer):
             asyncio.run(client._collect_response(SlowSocket([
                 {"type": "response_token", "content": "Hello "},
                 {"type": "response_token", "content": "world."},
                 {"type": "response_done"},
-            ])))
+            ]), "Hello?"))
         output = buffer.getvalue()
         self.assertIn("Thinking.", output)
         self.assertEqual(output.count("Server: "), 1)

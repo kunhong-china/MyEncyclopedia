@@ -219,3 +219,17 @@ only after its tests pass, and each tick lands in its own commit.
   the Piper voice once; verified locally: 1.8s of non-silent audio
   in 0.24s. Tests: `go test ./...` (agent + fallback + tool_use
   ordering), `python3 -m unittest` in `client/` (41 tests).
+
+### 12. Interruptible responses: wake word during backend wait - done
+
+- Client: `_collect_one` interleaves 80 ms mic chunks (wake-word
+  prediction) with short websocket polls while waiting/streaming, so
+  a new wake word is caught instead of being missed. On interrupt it
+  records the follow-up, sends `cancel`, drains the old stream to
+  `response_done`, then sends the concatenated prompt
+  (`combine_prompts`) and collects the combined answer. Partial
+  answers are discarded, not spoken.
+- Server: single reader goroutine owns all conn reads; a `cancel`
+  (or a fresh prompt) mid-stream cancels `Generate` via context and
+  ends the stream with `response_done`. Tests: `go test ./...`
+  (cancel integration + Generate context-cancel), 49 client tests.
