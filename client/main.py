@@ -171,30 +171,58 @@ class JarvisClient:
             return f"Vision is unavailable: {exc}"
         return data.get("description", "I could not see anything.")
 
+    @staticmethod
+    async def _thinking_animation(stop_event):
+        """Cycle 'Thinking.', 'Thinking..', 'Thinking...' on one line."""
+        dots = 1
+        while not stop_event.is_set():
+            print(f"\rThinking{'.' * dots}", end="", flush=True)
+            dots = dots % 3 + 1
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=0.3)
+            except asyncio.TimeoutError:
+                pass
+
     async def _collect_response(self, websocket):
         """Consume response_token messages until response_done (or idle
-        timeout); speak complete sentences as they arrive."""
+        timeout); speak complete sentences as they arrive. Shows an
+        animated 'Thinking...' indicator while waiting for the model."""
         buffer = SentenceBuffer()
+        stop_event = asyncio.Event()
+        animation = asyncio.create_task(self._thinking_animation(stop_event))
         first_token = True
-        while True:
-            # A thinking model can take many seconds before its first
-            # token; only the gap *between* tokens should be short.
-            timeout = (self.config.response_first_token_timeout if first_token
-                       else self.config.response_idle_timeout)
+        try:
+            while True:
+                # A thinking model can take many seconds before its first
+                # token; only the gap *between* tokens should be short.
+                timeout = (self.config.response_first_token_timeout if first_token
+                           else self.config.response_idle_timeout)
+                try:
+                    raw = await asyncio.wait_for(websocket.recv(), timeout=timeout)
+                except asyncio.TimeoutError:
+                    break
+                data = parse_message(raw)
+                if not data:
+                    continue
+                if data.get("type") == "response_done":
+                    break
+                if data.get("type") in ("response_token", "response"):
+                    if first_token:
+                        stop_event.set()
+                        print("\nServer: ", end="", flush=True)
+                    print(data.get("content", ""), end="", flush=True)
+                    first_token = False
+                    for sentence in buffer.feed(data.get("content", "")):
+                        await self.text_to_speech(sentence)
+        finally:
+            stop_event.set()
+            animation.cancel()
             try:
-                raw = await asyncio.wait_for(websocket.recv(), timeout=timeout)
-            except asyncio.TimeoutError:
-                break
-            first_token = False
-            data = parse_message(raw)
-            if not data:
-                continue
-            if data.get("type") == "response_done":
-                break
-            if data.get("type") in ("response_token", "response"):
-                print(f"Server: {data.get('content', '')}", end="", flush=True)
-                for sentence in buffer.feed(data.get("content", "")):
-                    await self.text_to_speech(sentence)
+                await animation
+            except asyncio.CancelledError:
+                pass
+            if first_token:
+                print()  # clear the Thinking... line
         tail = buffer.flush()
         if tail:
             await self.text_to_speech(tail)

@@ -135,3 +135,45 @@ class SlowFirstTokenTests(unittest.TestCase):
         client = self._make_client(spoken, first_timeout=0.05, idle_timeout=0.05)
         asyncio.run(client._collect_response(DeadSocket()))
         self.assertEqual(spoken, [])
+
+
+class ThinkingIndicatorTests(unittest.TestCase):
+    def test_shows_thinking_and_single_server_prefix(self):
+        import io
+        from contextlib import redirect_stdout
+
+        class SlowSocket(FakeWebSocket):
+            def __init__(self, messages):
+                super().__init__(messages)
+                self._first = True
+
+            async def recv(self):
+                if not self._messages:
+                    raise asyncio.TimeoutError
+                if self._first:
+                    self._first = False
+                    await asyncio.sleep(0.35)  # let the indicator cycle
+                return json.dumps(self._messages.pop(0))
+
+        spoken = []
+        client = object.__new__(client_main.JarvisClient)
+        client.config = client_main.parse_config({})
+        client.config.response_first_token_timeout = 2.0
+        client.config.response_idle_timeout = 0.05
+
+        async def fake_tts(text):
+            spoken.append(text)
+
+        client.text_to_speech = fake_tts
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            asyncio.run(client._collect_response(SlowSocket([
+                {"type": "response_token", "content": "Hello "},
+                {"type": "response_token", "content": "world."},
+                {"type": "response_done"},
+            ])))
+        output = buffer.getvalue()
+        self.assertIn("Thinking.", output)
+        self.assertEqual(output.count("Server: "), 1)
+        self.assertIn("Hello world.", output)
+        self.assertEqual(spoken, ["Hello world."])
