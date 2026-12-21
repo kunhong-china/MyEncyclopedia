@@ -92,17 +92,35 @@ class JarvisClient:
     async def _run_local_tts(self, command, text, input_text=True):
         """Run a local TTS subprocess; return True on success.
 
-        subprocess.run without text=True requires bytes for input;
-        passing a str raises "memoryview: a byte-like object is
-        required, not 'str'".
+        Uses asyncio subprocesses (not asyncio.to_thread +
+        subprocess.run) so a cancel can terminate the synthesis
+        process itself; cancelling a thread would leave piper /
+        espeak running to completion. Text is passed as bytes.
         """
         try:
-            result = await asyncio.to_thread(
-                subprocess.run, command,
-                input=text.encode() if input_text else None,
-                capture_output=True, timeout=60,
+            proc = await asyncio.create_subprocess_exec(
+                *command,
+                stdin=asyncio.subprocess.PIPE if input_text else asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
             )
-            return result.returncode == 0
+            self._speech_state()["synth"] = proc
+            try:
+                await asyncio.wait_for(
+                    proc.communicate(input=text.encode() if input_text else None),
+                    timeout=60,
+                )
+            except asyncio.TimeoutError:
+                proc.terminate()
+                return False
+            except asyncio.CancelledError:
+                if proc.returncode is None:
+                    proc.terminate()
+                raise
+            finally:
+                if self._speech_state().get("synth") is proc:
+                    self._speech_state()["synth"] = None
+            return proc.returncode == 0
         except Exception as exc:
             print(f"Local TTS failed ({command[0]}): {exc}")
             return False
@@ -207,7 +225,8 @@ class JarvisClient:
 
     def _speech_state(self):
         return self.__dict__.setdefault("_speech", {
-            "queue": None, "worker": None, "gen": 0, "player": None, "speaking": False,
+            "queue": None, "worker": None, "gen": 0, "player": None,
+            "synth": None, "active_gen": None,
         })
 
     def _queue_speech(self, text):
@@ -229,12 +248,11 @@ class JarvisClient:
     async def _speech_worker_loop(self):
         """Speak queued sentences one at a time, dropping superseded ones."""
         state = self._speech_state()
-        task = asyncio.current_task()
         while True:
             text, gen = await state["queue"].get()
             if gen != state["gen"]:
                 continue
-            state["speaking"] = True
+            state["active_gen"] = gen
             try:
                 await self.text_to_speech(text)
             except asyncio.CancelledError:
@@ -242,30 +260,45 @@ class JarvisClient:
             except Exception as exc:
                 print(f"Speech error: {exc}")
             finally:
-                # Only clear the flag if this worker is still current;
+                # Only clear if this sentence is still the active one;
                 # a cancelled worker must not clobber its replacement.
-                if state["worker"] is task:
-                    state["speaking"] = False
+                if state["active_gen"] == gen:
+                    state["active_gen"] = None
 
-    def _cancel_speech(self):
-        """Stop all current and queued speech (called on interrupt)."""
+    def _terminate_speech_procs(self):
+        state = self._speech_state()
+        for key in ("player", "synth"):
+            proc = state.get(key)
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+
+    async def _cancel_speech(self, timeout=5.0):
+        """Stop all current and queued speech (called on interrupt).
+
+        Terminates the player / synthesis subprocesses, cancels the
+        worker, and *awaits* its death before returning, so the next
+        conversation can never overlap a still-playing old sentence.
+        """
         state = self._speech_state()
         state["gen"] += 1
         if state["queue"] is not None:
             while not state["queue"].empty():
                 state["queue"].get_nowait()
-        proc = state.get("player")
-        if proc is not None and proc.returncode is None:
-            try:
-                proc.terminate()
-            except Exception:
-                pass
+        self._terminate_speech_procs()
         worker = state["worker"]
+        state["worker"] = None
         if worker is not None and not worker.done():
             worker.cancel()
-            # Replace synchronously: the next _queue_speech must not
-            # enqueue into a worker that is being cancelled.
-            state["worker"] = None
+            try:
+                await asyncio.wait_for(asyncio.shield(worker), timeout=timeout)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
+                pass
+        # Belt and braces: a subprocess spawned in the same tick as
+        # the cancel must not survive the worker.
+        self._terminate_speech_procs()
 
     async def _drain_speech(self, timeout=30.0):
         """Wait until the speech queue is empty and nothing is playing."""
@@ -274,7 +307,7 @@ class JarvisClient:
             return
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if state["queue"].empty() and not state["speaking"]:
+            if state["queue"].empty() and state["active_gen"] is None:
                 return
             await asyncio.sleep(0.05)
 
@@ -433,7 +466,7 @@ class JarvisClient:
                 samples = pcm_to_int16_array(chunk)
                 predictions = await asyncio.to_thread(self.oww_model.predict, samples)
                 if detector.feed(predictions, self.wake_word_key):
-                    self._cancel_speech()
+                    await self._cancel_speech()
                     try:
                         follow_up = await self._record_prompt()
                     except Exception as exc:
@@ -562,7 +595,7 @@ class JarvisClient:
                     diag_rms_sum = 0
                 if detector.feed(predictions, self.wake_word_key):
                     print("Wake word detected!")
-                    self._cancel_speech()
+                    await self._cancel_speech()
                     prompt = await self._record_prompt()
                     detector.reset()
                     if not prompt:

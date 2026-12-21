@@ -249,3 +249,19 @@ only after its tests pass, and each tick lands in its own commit.
   clobber a newer sentence, and files are removed after playback.
   Tests: `python3 -m unittest discover` in `client/` (65 tests),
   `go test ./...` in `server/`.
+
+### 14. Fix remaining TTS cancel races - done
+
+- Synthesis (piper/espeak) ran via `asyncio.to_thread(subprocess.run)`,
+  so cancelling the worker left the synthesis process running; and
+  `_cancel_speech` only marked the worker cancelled without awaiting
+  its death, so a new conversation could start while the old worker /
+  player still lived (follow-up STT even picked up the old TTS audio).
+  `_run_local_tts` now uses tracked `asyncio.create_subprocess_exec`
+  processes; `_cancel_speech` is async, terminates player + synthesis
+  procs, cancels the worker and awaits its death (plus a second
+  terminate pass). The `speaking` flag was replaced by a
+  generation-owned `active_gen` so `_drain_speech` no longer waits
+  the full 30 s after a cancel. Tests: real-path cancel tests in
+  `client/test_e2e_client.py` (blocking player, blocked synthesis),
+  67 client tests + `go test ./...` pass.

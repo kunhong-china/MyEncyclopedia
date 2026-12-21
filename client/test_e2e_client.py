@@ -129,8 +129,105 @@ class FakePlayerProcess:
         self.returncode = None
         calls.append(list(argv))
 
+    async def communicate(self, input=None):
+        self.returncode = 0
+        return b"", b""
+
     async def wait(self):
         self.returncode = 0
+
+
+class FakeBlockingProcess:
+    """Stand-in for asyncio subprocess: blocks until terminate()."""
+
+    def __init__(self, calls, argv):
+        self.returncode = None
+        self.terminated = False
+        self.started = asyncio.Event()
+        self._release = asyncio.Event()
+        calls.append(list(argv))
+
+    def terminate(self):
+        self.terminated = True
+        self.returncode = -15
+        self._release.set()
+
+    async def communicate(self, input=None):
+        self.started.set()
+        await self._release.wait()
+        return b"", b""
+
+    async def wait(self):
+        self.started.set()
+        await self._release.wait()
+        if self.returncode is None:
+            self.returncode = 0
+        return self.returncode
+
+
+class SpeechCancelRealPathTests(unittest.TestCase):
+    """Cancellation through the real text_to_speech / worker code,
+    not a stubbed text_to_speech."""
+
+    def _bare(self, engine="piper"):
+        client = object.__new__(client_main.JarvisClient)
+        client.config = client_main.parse_config({"TTS_ENGINE": engine})
+        return client
+
+    def _spawn_factory(self, calls, procs):
+        async def fake_spawn(*argv, **kwargs):
+            proc = FakeBlockingProcess(calls, argv)
+            procs.append(proc)
+            return proc
+        return fake_spawn
+
+    def test_cancel_terminates_blocking_player(self):
+        from unittest import mock
+        calls, procs = [], []
+        client = self._bare()
+        async def instant_synth_blocking_player(*argv, **kwargs):
+            proc = FakePlayerProcess(calls, argv) if argv[0] == "piper" \
+                else FakeBlockingProcess(calls, argv)
+            procs.append(proc)
+            return proc
+        async def run():
+            with mock.patch.object(client_main.asyncio, "create_subprocess_exec",
+                                   side_effect=instant_synth_blocking_player), \
+                 mock.patch.object(client_main.shutil, "which", return_value="/usr/bin/piper"), \
+                 mock.patch.object(client_main.os.path, "isfile", return_value=True):
+                client._queue_speech("First sentence.")
+                # Wait until the player subprocess is actually running.
+                for _ in range(40):
+                    if len(procs) >= 2:
+                        break
+                    await asyncio.sleep(0.05)
+                self.assertEqual(len(procs), 2)  # synthesis + player
+                await asyncio.wait_for(procs[1].started.wait(), timeout=2.0)
+                await asyncio.wait_for(client._cancel_speech(), timeout=2.0)
+                self.assertTrue(procs[1].terminated)
+                self.assertTrue(client._speech_state()["worker"] is None)
+                self.assertIsNone(client._speech_state()["active_gen"])
+                # Drain must return promptly now, not after the timeout.
+                await asyncio.wait_for(client._drain_speech(timeout=2.0), timeout=3.0)
+        asyncio.run(run())
+
+    def test_cancel_kills_synthesis_before_playback(self):
+        from unittest import mock
+        calls, procs = [], []
+        client = self._bare()
+        async def run():
+            with mock.patch.object(client_main.asyncio, "create_subprocess_exec",
+                                   side_effect=self._spawn_factory(calls, procs)), \
+                 mock.patch.object(client_main.shutil, "which", return_value="/usr/bin/piper"), \
+                 mock.patch.object(client_main.os.path, "isfile", return_value=True):
+                client._queue_speech("Old sentence.")
+                await asyncio.sleep(0.1)  # let synthesis subprocess start
+                self.assertEqual(len(procs), 1)  # piper only, no player yet
+                await asyncio.wait_for(client._cancel_speech(), timeout=2.0)
+                self.assertTrue(procs[0].terminated)  # synthesis killed, not left running
+                await asyncio.sleep(0.1)
+                self.assertEqual(len(procs), 1)  # old sentence never reached a player
+        asyncio.run(run())
 
 
 class TextToSpeechDispatchTests(unittest.TestCase):
