@@ -22,6 +22,7 @@ from jarvis_core import (
     EnergyVAD,
     wake_word_detected,
     wakeword_registry_name,
+    select_input_device,
 )
 
 try:
@@ -63,17 +64,17 @@ class JarvisClient:
         import pyaudio
 
         self.p = pyaudio.PyAudio()
-        index = 0
-        for i in range(self.p.get_device_count()):
-            info = self.p.get_device_info_by_index(i)
-            if info["maxInputChannels"] > 0:
-                index = i
-                break
+        infos = [self.p.get_device_info_by_index(i) for i in range(self.p.get_device_count())]
+        index = select_input_device(infos)
+        # Open paused: _session starts the stream only after the greeting
+        # handshake, otherwise the input buffer overflows while waiting
+        # for the server's first message (PyAudio error -9981).
         self.stream = self.p.open(
             format=pyaudio.paInt16, channels=1, rate=16000,
             input=True, frames_per_buffer=1280, input_device_index=index,
+            start=False,
         )
-        print(f"Using audio input device: {self.p.get_device_info_by_index(index)['name']}")
+        print(f"Using audio input device: {infos[index]['name']}")
 
     async def text_to_speech(self, text):
         if not text or not text.strip():
@@ -96,6 +97,23 @@ class JarvisClient:
             except Exception as exc:
                 print(f"Failed to play with {command}: {exc}")
         print("Warning: Could not play audio. Please ensure mpg123 or paplay is installed.")
+
+    def _start_audio(self):
+        if not self.stream.is_active():
+            self.stream.start_stream()
+
+    def _restart_audio_stream(self):
+        """Recover from overflow/closed stream errors (PyAudio -9981/-9988).
+
+        Stops the stream and leaves it paused; the next _session starts
+        it again after the greeting handshake, so the buffer cannot
+        overflow during that wait.
+        """
+        try:
+            if self.stream.is_active():
+                self.stream.stop_stream()
+        except Exception as exc:
+            print(f"Could not stop audio stream: {exc}")
 
     def _read_chunk(self):
         # Blocking PyAudio read; run off the event loop in the caller.
@@ -185,10 +203,12 @@ class JarvisClient:
             except asyncio.TimeoutError:
                 pass
 
+            self._start_audio()
             while True:
                 chunk = await asyncio.to_thread(self._read_chunk)
+                predictions = await asyncio.to_thread(self.oww_model.predict, chunk)
                 if wake_word_detected(
-                    self.oww_model.predict(chunk), self.wake_word_key,
+                    predictions, self.wake_word_key,
                     self.config.wake_word_threshold,
                 ):
                     print("Wake word detected!")
@@ -213,6 +233,7 @@ class JarvisClient:
                 break
             except Exception as exc:
                 print(f"Connection error: {exc}. Reconnecting in {self.config.reconnect_delay}s...")
+                self._restart_audio_stream()
                 await asyncio.sleep(self.config.reconnect_delay)
         print("\nDone.")
 

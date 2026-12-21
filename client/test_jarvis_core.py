@@ -103,3 +103,27 @@ class WakeWordRegistryTests(unittest.TestCase):
         # openwakeword 0.4.x predict() is keyed by ONNX file stem.
         self.assertTrue(core.wake_word_detected({"hey_jarvis_v0.1": 0.9}, "hey_jarvis_v0.1", 0.5))
         self.assertFalse(core.wake_word_detected({"hey_jarvis_v0.1": 0.9}, "hey_jarvis", 0.5))
+
+
+class InputDeviceSelectionTests(unittest.TestCase):
+    def test_prefers_pulsewire_over_hw(self):
+        infos = [
+            {"name": "HDA Intel PCH: CS4208 Analog (hw:1,0)", "maxInputChannels": 2},
+            {"name": "pulse", "maxInputChannels": 2},
+        ]
+        self.assertEqual(core.select_input_device(infos), 1)
+
+    def test_prefers_non_hw_over_hw(self):
+        infos = [
+            {"name": "hw:0,0", "maxInputChannels": 1},
+            {"name": "USB Microphone", "maxInputChannels": 1},
+        ]
+        self.assertEqual(core.select_input_device(infos), 1)
+
+    def test_skips_output_only_and_falls_back(self):
+        infos = [
+            {"name": "HDMI Output", "maxInputChannels": 0},
+            {"name": "hw:1,0", "maxInputChannels": 1},
+        ]
+        self.assertEqual(core.select_input_device(infos), 1)
+        self.assertEqual(core.select_input_device([]), 0)

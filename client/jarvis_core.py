@@ -220,3 +220,24 @@ WAKE_WORD_REGISTRY = {
 def wakeword_registry_name(wake_word):
     """Map a user-facing wake word (WAKE_WORD) to an openwakeword.models key."""
     return WAKE_WORD_REGISTRY.get(wake_word.strip().lower(), wake_word.strip())
+
+
+def select_input_device(device_infos):
+    """Pick a microphone index from PyAudio device-info dicts.
+
+    Prefer PulseAudio/PipeWire/default sources, then any non-``hw:``
+    device, then the first input-capable device. Opening a raw ``hw:``
+    device directly can fail on ALSA setups where only the mixer works.
+    """
+    candidates = [(i, info) for i, info in enumerate(device_infos)
+                  if info.get("maxInputChannels", 0) > 0]
+    if not candidates:
+        return 0
+    for index, info in candidates:
+        name = str(info.get("name", "")).lower()
+        if any(marker in name for marker in ("pulse", "pipewire", "default")):
+            return index
+    for index, info in candidates:
+        if not str(info.get("name", "")).startswith("hw:"):
+            return index
+    return candidates[0][0]

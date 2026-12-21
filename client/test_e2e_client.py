@@ -57,3 +57,40 @@ class CollectResponseTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeStream:
+    def __init__(self, active=True):
+        self.active = active
+        self.starts = 0
+        self.stops = 0
+
+    def is_active(self):
+        return self.active
+
+    def start_stream(self):
+        self.active = True
+        self.starts += 1
+
+    def stop_stream(self):
+        self.active = False
+        self.stops += 1
+
+
+class AudioLifecycleTests(unittest.TestCase):
+    def _client_with_stream(self, stream):
+        client = object.__new__(client_main.JarvisClient)
+        client.stream = stream
+        return client
+
+    def test_start_only_when_inactive(self):
+        stream = FakeStream(active=False)
+        self._client_with_stream(stream)._start_audio()
+        self.assertEqual((stream.starts, stream.active), (1, True))
+        self._client_with_stream(stream)._start_audio()
+        self.assertEqual(stream.starts, 1)  # already running: no-op
+
+    def test_restart_stops_and_leaves_paused(self):
+        stream = FakeStream(active=True)
+        self._client_with_stream(stream)._restart_audio_stream()
+        self.assertEqual((stream.stops, stream.starts, stream.active), (1, 0, False))
