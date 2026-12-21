@@ -123,9 +123,12 @@ class JarvisClient:
     async def _record_prompt(self):
         """Collect speech until VAD silence (or max duration), then transcribe."""
         vad = EnergyVAD(
-            rms_threshold=self.config.vad_rms_threshold,
+            rms_threshold=self.config.vad_rms_threshold,  # 0 => adaptive
             silence_duration=self.config.vad_silence_duration,
             max_duration=self.config.vad_max_duration,
+            min_duration=self.config.vad_min_duration,
+            min_speech_duration=self.config.vad_min_speech_duration,
+            no_speech_timeout=self.config.vad_no_speech_timeout,
         )
         frames = []
         started = time.monotonic()

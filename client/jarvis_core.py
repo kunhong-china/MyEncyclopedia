@@ -20,7 +20,10 @@ class ClientConfig:
     recording_duration: float = 5.0
     reconnect_delay: float = 5.0
     response_idle_timeout: float = 1.5
-    vad_rms_threshold: float = 500.0
+    vad_rms_threshold: float = 0.0  # 0 => adaptive (calibrate from noise floor)
+    vad_min_duration: float = 2.0
+    vad_min_speech_duration: float = 0.5
+    vad_no_speech_timeout: float = 3.0
     vad_max_duration: float = 10.0
     vad_silence_duration: float = 1.0
     vision_enabled: bool = False
@@ -48,7 +51,10 @@ def parse_config(env):
         recording_duration=_as_float(env, "RECORDING_DURATION", 5.0),
         reconnect_delay=_as_float(env, "RECONNECT_DELAY", 5.0),
         response_idle_timeout=_as_float(env, "RESPONSE_IDLE_TIMEOUT", 1.5),
-        vad_rms_threshold=_as_float(env, "VAD_RMS_THRESHOLD", 500.0),
+        vad_rms_threshold=_as_float(env, "VAD_RMS_THRESHOLD", 0.0),
+        vad_min_duration=_as_float(env, "VAD_MIN_DURATION", 2.0),
+        vad_min_speech_duration=_as_float(env, "VAD_MIN_SPEECH_DURATION", 0.5),
+        vad_no_speech_timeout=_as_float(env, "VAD_NO_SPEECH_TIMEOUT", 3.0),
         vad_max_duration=_as_float(env, "VAD_MAX_DURATION", 10.0),
         vad_silence_duration=_as_float(env, "VAD_SILENCE_DURATION", 1.0),
         vision_enabled=_as_bool(env, "VISION_ENABLED", False),
@@ -165,40 +171,84 @@ def player_commands():
 
 
 class EnergyVAD:
-    """Energy-based voice activity detection over int16 PCM frames.
+    """Voice activity detection over int16 PCM frames.
 
-    Records while speech is present and stops after `silence_duration`
-    of quiet audio (once speech has been seen) or at `max_duration`.
-    Replaces blind fixed-length recording, which cut off long answers
-    and recorded pure silence.
+    Fixed RMS thresholds fail on real microphones: the laptop measured
+    here has a ~400 RMS noise floor with speech peaking at 1500-2000,
+    so a fixed 500 threshold flickers. With ``rms_threshold=0`` (the
+    default) the threshold is calibrated from the quietest frame in the
+    first ``calibration_duration`` seconds (``3x`` that floor, clamped
+    to [200, 1200]). Recording only stops on silence after a minimum
+    duration and a minimum amount of actual speech, so a pause between
+    the wake word and the prompt no longer aborts the recording; if no
+    speech appears at all it gives up after ``no_speech_timeout``.
     """
 
-    def __init__(self, rms_threshold=500.0, silence_duration=1.0, max_duration=10.0):
-        self.rms_threshold = rms_threshold
+    def __init__(self, rms_threshold=0.0, silence_duration=1.0, max_duration=10.0,
+                 min_duration=2.0, min_speech_duration=0.5, no_speech_timeout=3.0,
+                 calibration_duration=0.5):
+        self.fixed_threshold = rms_threshold or 0.0
+        self.threshold = rms_threshold or 500.0  # provisional during calibration
         self.silence_duration = silence_duration
         self.max_duration = max_duration
+        self.min_duration = min_duration
+        self.min_speech_duration = min_speech_duration
+        self.no_speech_timeout = no_speech_timeout
+        self.calibration_duration = calibration_duration
         self.speech_seen = False
+        self.speech_duration = 0.0
         self._started_at = None
         self._last_speech_at = None
+        self._prev_now = None
+        self._calibrating = False
+        self._calibration_rms = []
 
     def start(self, now):
         self.speech_seen = False
+        self.speech_duration = 0.0
         self._started_at = now
         self._last_speech_at = now
+        self._prev_now = now
+        self._calibration_rms = []
+        self._calibrating = self.fixed_threshold == 0.0
+        self.threshold = self.fixed_threshold or 500.0
 
     def is_speech(self, frame_bytes):
-        return rms_level(frame_bytes) >= self.rms_threshold
+        return rms_level(frame_bytes) >= self.threshold
+
+    def _finish_calibration(self, now):
+        levels = self._calibration_rms
+        if levels:
+            self.threshold = min(1200.0, max(200.0, min(levels) * 3.0))
+            loud = sum(1 for level in levels if level >= self.threshold)
+            if loud:
+                self.speech_seen = True
+                self.speech_duration = loud * 0.08  # 80 ms chunks
+                self._last_speech_at = now
 
     def update(self, frame_bytes, now):
         """Feed one frame; return 'done' when recording should stop."""
         if self._started_at is None:
             self.start(now)
+        dt = 0.08 if self._prev_now is None else max(0.0, now - self._prev_now)
+        self._prev_now = now
+        if self._calibrating:
+            self._calibration_rms.append(rms_level(frame_bytes))
+            if now - self._started_at >= self.calibration_duration:
+                self._calibrating = False
+                self._finish_calibration(now)
+            return "continue"
         if self.is_speech(frame_bytes):
             self.speech_seen = True
+            self.speech_duration += dt
             self._last_speech_at = now
         if now - self._started_at >= self.max_duration:
             return "done"
-        if self.speech_seen and now - self._last_speech_at >= self.silence_duration:
+        if not self.speech_seen and now - self._started_at >= self.no_speech_timeout:
+            return "done"
+        if (self.speech_seen and now - self._started_at >= self.min_duration
+                and self.speech_duration >= self.min_speech_duration
+                and now - self._last_speech_at >= self.silence_duration):
             return "done"
         return "continue"
 
