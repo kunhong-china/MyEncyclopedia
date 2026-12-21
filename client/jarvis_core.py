@@ -241,3 +241,14 @@ def select_input_device(device_infos):
         if not str(info.get("name", "")).startswith("hw:"):
             return index
     return candidates[0][0]
+
+
+def pcm_to_int16_array(chunk_bytes):
+    """Convert a raw PyAudio chunk to the int16 ndarray openwakeword expects.
+
+    Passing raw bytes instead makes AudioFeatures iterate byte values
+    (0-255) rather than 16-bit samples, so predictions stay near zero.
+    """
+    import numpy as np
+
+    return np.frombuffer(chunk_bytes, dtype=np.int16)

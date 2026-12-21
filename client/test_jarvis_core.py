@@ -127,3 +127,15 @@ class InputDeviceSelectionTests(unittest.TestCase):
         ]
         self.assertEqual(core.select_input_device(infos), 1)
         self.assertEqual(core.select_input_device([]), 0)
+
+
+class PcmConversionTests(unittest.TestCase):
+    def test_bytes_become_int16_samples_not_byte_values(self):
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("numpy not installed")
+        array = core.pcm_to_int16_array(struct.pack("<3h", 1, -2, 300))
+        self.assertEqual(list(array), [1, -2, 300])
+        self.assertEqual(array.dtype, np.int16)
+        self.assertEqual(len(array), 3)  # not 6 byte values

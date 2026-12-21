@@ -23,6 +23,7 @@ from jarvis_core import (
     wake_word_detected,
     wakeword_registry_name,
     select_input_device,
+    pcm_to_int16_array,
 )
 
 try:
@@ -206,7 +207,7 @@ class JarvisClient:
             self._start_audio()
             while True:
                 chunk = await asyncio.to_thread(self._read_chunk)
-                predictions = await asyncio.to_thread(self.oww_model.predict, chunk)
+                predictions = await asyncio.to_thread(self.oww_model.predict, pcm_to_int16_array(chunk))
                 if wake_word_detected(
                     predictions, self.wake_word_key,
                     self.config.wake_word_threshold,
