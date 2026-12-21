@@ -5,7 +5,8 @@ openwakeword==0.4.0  # wakeword_model_paths API; unpinned installs broke Model(w
 faster-whisper
 # faster-whisper 1.2.1 passes metadata_errors to PyAV, removed in PyAV 17+
 av<17
-edge-tts
+piper-tts  # local offline TTS (default); voice file downloaded by setup.sh
+edge-tts   # online fallback only (TTS_ENGINE=auto tries local first)
 websockets
 PyAudio
 numpy

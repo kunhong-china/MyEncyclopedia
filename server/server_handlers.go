@@ -71,8 +71,32 @@ func (s *Server) handleWebSocketWithBriefing(w http.ResponseWriter, r *http.Requ
 			}
 
 			effectivePrompt := msg.Content
-			if augmented, ok := s.webSearchPrompt(msg.Content); ok {
-				log.Printf("🌐 [%s] Web search used for: %s", clientAddr, msg.Content)
+			// Agent loop: let the model decide which tools it wants
+			// (web_search, wikipedia, math) instead of matching prompt
+			// strings. Each call is announced via a tool_use message so
+			// the client can show what is happening while thinking.
+			// Falls back to the plain prompt on error or no tool calls.
+			if calls, err := s.ollamaClient.ChatWithTools(msg.Content); err == nil && len(calls) > 0 {
+				var results []string
+				for _, call := range calls {
+					log.Printf("🧰 [%s] Tool: %s", clientAddr, toolUseLabel(call))
+					conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+					if err := conn.WriteJSON(Message{Type: "tool_use", Content: toolUseLabel(call)}); err != nil {
+						log.Printf("❌ Write error to %s: %v", clientAddr, err)
+						s.cleanupClient(conn)
+						return
+					}
+					if result, ok := s.executeToolCall(call); ok && result != "" {
+						results = append(results, result)
+					}
+				}
+				if len(results) > 0 {
+					effectivePrompt = augmentPromptWithResults(msg.Content, results)
+				}
+			} else if augmented, ok := s.webSearchPrompt(msg.Content); ok {
+				// Safety net: the model declined to call a tool, but
+				// the prompt clearly needs fresh data (weather/news).
+				log.Printf("🌐 [%s] Web search used (intent fallback) for: %s", clientAddr, msg.Content)
 				effectivePrompt = augmented
 			}
 

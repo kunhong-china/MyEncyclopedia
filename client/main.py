@@ -7,6 +7,7 @@ websockets) are imported lazily inside the methods that need them, so
 
 import asyncio
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -18,6 +19,10 @@ from jarvis_core import (
     parse_config,
     parse_message,
     player_commands,
+    piper_command,
+    espeak_command,
+    resolve_piper_voice,
+    tts_engine_order,
     transcribe_frames,
     EnergyVAD,
     wake_word_detected,
@@ -77,17 +82,72 @@ class JarvisClient:
         )
         print(f"Using audio input device: {infos[index]['name']}")
 
-    async def text_to_speech(self, text):
-        if not text or not text.strip():
-            return
-        import edge_tts
+    async def _run_local_tts(self, command, text, input_text=True):
+        """Run a local TTS subprocess; return True on success."""
+        try:
+            result = await asyncio.to_thread(
+                subprocess.run, command, input=text if input_text else None,
+                capture_output=True, timeout=60,
+            )
+            return result.returncode == 0
+        except Exception as exc:
+            print(f"Local TTS failed ({command[0]}): {exc}")
+            return False
 
+    async def _tts_piper(self, text):
+        """Local neural TTS via Piper. Returns (ok, output_path)."""
+        if not shutil.which("piper"):
+            return False, None
+        voice = resolve_piper_voice(self.config)
+        if not os.path.isfile(voice):
+            print(f"Piper voice file not found: {voice} (run setup.sh)")
+            return False, None
+        if await self._run_local_tts(piper_command(voice, "output.wav"), text):
+            return True, "output.wav"
+        return False, None
+
+    async def _tts_espeak(self, text):
+        """Local system TTS via espeak-ng/espeak. Returns (ok, path)."""
+        binary = shutil.which("espeak-ng") or shutil.which("espeak")
+        if not binary:
+            return False, None
+        if await self._run_local_tts(
+            espeak_command(binary, "output.wav", text), text, input_text=False
+        ):
+            return True, "output.wav"
+        return False, None
+
+    async def _tts_edge(self, text):
+        """Online Microsoft Edge TTS (last resort; can return 503)."""
+        import edge_tts
         try:
             await edge_tts.Communicate(text, "en-US-GuyNeural").save("output.mp3")
-        except Exception as exc:  # pragma: no cover - needs network/service
+            return True, "output.mp3"
+        except Exception as exc:
             print(f"Error in text-to-speech conversion: {exc}")
+            return False, None
+
+    async def text_to_speech(self, text):
+        """Speak text, preferring local engines over online edge-tts.
+
+        TTS_ENGINE=auto tries piper -> espeak -> edge; a named engine
+        (piper/espeak/edge) tries only that one.
+        """
+        if not text or not text.strip():
             return
-        for command in player_commands():
+        runners = {
+            "piper": self._tts_piper,
+            "espeak": self._tts_espeak,
+            "edge": self._tts_edge,
+        }
+        for engine in tts_engine_order(self.config.tts_engine):
+            ok, path = await runners[engine](text)
+            if ok and path:
+                break
+        else:
+            print("Warning: all TTS engines failed; nothing spoken.")
+            return
+        for command in player_commands(path):
             try:
                 result = await asyncio.to_thread(
                     subprocess.run, command, stdout=subprocess.DEVNULL,
@@ -172,11 +232,16 @@ class JarvisClient:
         return data.get("description", "I could not see anything.")
 
     @staticmethod
-    async def _thinking_animation(stop_event):
-        """Cycle 'Thinking.', 'Thinking..', 'Thinking...' on one line."""
+    async def _thinking_animation(stop_event, status):
+        """Cycle '<label>.', '<label>..', '<label>...' on one line.
+
+        status is a one-element list shared with the caller so a
+        tool_use message can swap the label (e.g. 'Searching the web
+        for: ...') while the animation keeps running.
+        """
         dots = 1
         while not stop_event.is_set():
-            print(f"\rThinking{'.' * dots}", end="", flush=True)
+            print(f"\r{status[0]}{'.' * dots}", end="", flush=True)
             dots = dots % 3 + 1
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=0.3)
@@ -189,7 +254,8 @@ class JarvisClient:
         animated 'Thinking...' indicator while waiting for the model."""
         buffer = SentenceBuffer()
         stop_event = asyncio.Event()
-        animation = asyncio.create_task(self._thinking_animation(stop_event))
+        status = ["Thinking"]
+        animation = asyncio.create_task(self._thinking_animation(stop_event, status))
         first_token = True
         try:
             while True:
@@ -206,6 +272,11 @@ class JarvisClient:
                     continue
                 if data.get("type") == "response_done":
                     break
+                if data.get("type") == "tool_use":
+                    # The agent is running a tool; keep the first-token
+                    # timeout running but show what it is doing.
+                    status[0] = data.get("content") or "Thinking"
+                    continue
                 if data.get("type") in ("response_token", "response"):
                     if first_token:
                         stop_event.set()

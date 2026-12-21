@@ -76,16 +76,24 @@ sudo systemctl start jarvis-server.service
 ## 2. Thin Client Setup (Linux Mint)
 
 ### A. System Dependencies
-Install audio headers, FFmpeg, and the MP3 player needed for TTS:
+Install audio headers, FFmpeg, audio players, and the local TTS
+fallback (`espeak-ng` is the offline fallback if the Piper voice is
+not downloaded):
 ```bash
 sudo apt-get update && sudo apt-get install -y \
     portaudio19-dev \
     libasound2-dev \
     ffmpeg \
     mpg123 \
+    espeak-ng \
     python3-pip \
     python3-venv
 ```
+
+`setup.sh` installs the `piper-tts` pip package and downloads the
+default Piper voice (`en_US-lessac-medium`, ~61 MB) into
+`~/.local/share/piper/`, so speech works fully offline and never
+depends on the online `edge-tts` service (which can return 503).
 
 ### B. Python Environment
 The setup script creates this automatically, or manually:

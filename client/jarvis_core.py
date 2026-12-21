@@ -28,6 +28,12 @@ class ClientConfig:
     vad_max_duration: float = 10.0
     vad_silence_duration: float = 1.0
     vision_enabled: bool = False
+    # TTS: "auto" prefers local engines (piper, then espeak) and only
+    # falls back to the online edge-tts service; "piper", "espeak", or
+    # "edge" force a single engine. Local first avoids edge-tts 503s.
+    tts_engine: str = "auto"
+    tts_voice: str = "en_US-lessac-medium"
+    piper_voice_path: str = ""
 
 
 def _as_float(env, key, default):
@@ -60,6 +66,9 @@ def parse_config(env):
         vad_max_duration=_as_float(env, "VAD_MAX_DURATION", 10.0),
         vad_silence_duration=_as_float(env, "VAD_SILENCE_DURATION", 1.0),
         vision_enabled=_as_bool(env, "VISION_ENABLED", False),
+        tts_engine=str(env.get("TTS_ENGINE", "auto")).strip().lower() or "auto",
+        tts_voice=str(env.get("TTS_VOICE", "en_US-lessac-medium")).strip() or "en_US-lessac-medium",
+        piper_voice_path=str(env.get("PIPER_VOICE", "")).strip(),
     )
     cfg.wake_word_threshold = min(1.0, max(0.0, cfg.wake_word_threshold))
     cfg.recording_duration = max(0.1, cfg.recording_duration)
@@ -163,12 +172,50 @@ class SentenceBuffer:
         return text or None
 
 
-def player_commands():
-    """Audio-player fallbacks as argv lists (never shell strings)."""
+# Local engines first: piper is neural and offline; espeak-ng is a
+# tiny system fallback; edge-tts is the online service (can 503).
+_LOCAL_FIRST = ("piper", "espeak", "edge")
+
+
+def tts_engine_order(engine):
+    """Engines to try, in order, for a configured TTS_ENGINE value."""
+    engine = str(engine).strip().lower()
+    if engine == "auto":
+        return list(_LOCAL_FIRST)
+    if engine in _LOCAL_FIRST:
+        return [engine]
+    return list(_LOCAL_FIRST)  # unknown value: behave like auto
+
+
+def resolve_piper_voice(cfg):
+    """Absolute path to the Piper voice .onnx file for this config."""
+    if cfg.piper_voice_path:
+        return cfg.piper_voice_path
+    import os
+    return os.path.expanduser(
+        f"~/.local/share/piper/{cfg.tts_voice}.onnx"
+    )
+
+
+def piper_command(voice_path, output_path):
+    """Piper argv; text is piped on stdin, WAV written to output_path."""
+    return ["piper", "--model", voice_path, "--output_file", output_path]
+
+
+def espeak_command(binary, output_path, text):
+    """espeak/espeak-ng argv writing WAV to output_path."""
+    return [binary, "-v", "en", "-w", output_path, text]
+
+
+def player_commands(path="output.mp3"):
+    """Audio-player fallbacks as argv lists (never shell strings).
+
+    Works for both MP3 (edge-tts) and WAV (piper/espeak) output.
+    """
     return [
-        ["mpg123", "-q", "output.mp3"],
-        ["paplay", "output.mp3"],
-        ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", "output.mp3"],
+        ["mpg123", "-q", path],
+        ["paplay", path],
+        ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", path],
     ]
 
 

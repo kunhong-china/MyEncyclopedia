@@ -202,3 +202,20 @@ only after its tests pass, and each tick lands in its own commit.
 | 4 | Tools: math + Wikipedia | `go test ./...` (14 tests) |
 | 3 | Server tests & multi-client isolation | `go test -v ./...` (9 tests) |
 | 2 | Fix the voice loop | `python3 -m unittest test_jarvis_core` (9), `go test ./...` |
+
+### 11. Agent tool-calling loop + local-first TTS - done
+
+- `server/agent.go`: `ChatWithTools` asks `muse_512k` (think:false)
+  which tools to use (web_search via moli, wikipedia, math) instead
+  of matching prompt strings; the handler executes each call and
+  streams the final answer with results as context. Each call is sent
+  to the client as a `tool_use` message, and the client's Thinking
+  indicator swaps its label (e.g. "Searching the web for: ...").
+  String-intent web search remains as a fallback when the model makes
+  no tool calls (location-less weather queries).
+- TTS was online-only (`edge-tts`, source of the 503 errors). Now
+  local-first: Piper (neural, offline) -> espeak-ng -> edge-tts,
+  controlled by `TTS_ENGINE` (default `auto`). `setup.sh` downloads
+  the Piper voice once; verified locally: 1.8s of non-silent audio
+  in 0.24s. Tests: `go test ./...` (agent + fallback + tool_use
+  ordering), `python3 -m unittest` in `client/` (41 tests).

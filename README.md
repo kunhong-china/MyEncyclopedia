@@ -33,7 +33,7 @@ graph LR
 ### 1. Client Node (MacBook Air)
 *   **Wake Word Detection**: Runs `openwakeword` locally to continuously listen for activation.
 *   **Speech-to-Text (STT)**: Uses `fast-whisper` locally to translate captured audio to text, keeping network transmission payloads lightweight.
-*   **Text-to-Speech (TTS)**: Runs `edge-tts` to convert returned text streams into real-time audio playback.
+*   **Text-to-Speech (TTS)**: Local-first — Piper (neural, offline) or `espeak-ng`, falling back to online `edge-tts` only if no local engine is available (`TTS_ENGINE=auto`).
 *   **Peripherals**: Manages webcam frame capturing, keyboard parsing, and display rendering.
 
 ### 2. Compute Node (Ubuntu Server)

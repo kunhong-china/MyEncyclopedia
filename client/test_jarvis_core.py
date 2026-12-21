@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import struct
 import unittest
 import wave
@@ -139,3 +140,41 @@ class PcmConversionTests(unittest.TestCase):
         self.assertEqual(list(array), [1, -2, 300])
         self.assertEqual(array.dtype, np.int16)
         self.assertEqual(len(array), 3)  # not 6 byte values
+
+
+class TTSTests(unittest.TestCase):
+    def test_tts_config_defaults(self):
+        cfg = core.parse_config({})
+        self.assertEqual(cfg.tts_engine, "auto")
+        self.assertEqual(cfg.tts_voice, "en_US-lessac-medium")
+        self.assertEqual(cfg.piper_voice_path, "")
+
+    def test_tts_config_from_env(self):
+        cfg = core.parse_config(
+            {"TTS_ENGINE": "Piper", "TTS_VOICE": "en_GB-alan-medium", "PIPER_VOICE": "/tmp/v.onnx"}
+        )
+        self.assertEqual(cfg.tts_engine, "piper")
+        self.assertEqual(cfg.tts_voice, "en_GB-alan-medium")
+        self.assertEqual(cfg.piper_voice_path, "/tmp/v.onnx")
+
+    def test_engine_order(self):
+        self.assertEqual(core.tts_engine_order("auto"), ["piper", "espeak", "edge"])
+        self.assertEqual(core.tts_engine_order("piper"), ["piper"])
+        self.assertEqual(core.tts_engine_order("espeak"), ["espeak"])
+        self.assertEqual(core.tts_engine_order("edge"), ["edge"])
+        self.assertEqual(core.tts_engine_order("bogus"), ["piper", "espeak", "edge"])
+
+    def test_resolve_piper_voice(self):
+        self.assertEqual(core.resolve_piper_voice(core.parse_config({})),
+                         os.path.expanduser("~/.local/share/piper/en_US-lessac-medium.onnx"))
+        self.assertEqual(
+            core.resolve_piper_voice(core.parse_config({"PIPER_VOICE": "/opt/voice.onnx"})),
+            "/opt/voice.onnx")
+
+    def test_command_argv(self):
+        self.assertEqual(core.piper_command("/v.onnx", "output.wav"),
+                         ["piper", "--model", "/v.onnx", "--output_file", "output.wav"])
+        self.assertEqual(core.espeak_command("espeak-ng", "output.wav", "hi"),
+                         ["espeak-ng", "-v", "en", "-w", "output.wav", "hi"])
+        self.assertEqual(core.player_commands("output.wav")[0], ["mpg123", "-q", "output.wav"])
+        self.assertEqual(core.player_commands()[0], ["mpg123", "-q", "output.mp3"])

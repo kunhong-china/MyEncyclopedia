@@ -12,12 +12,18 @@ import main as client_main
 
 
 class FakeWebSocket:
-    def __init__(self, messages):
+    def __init__(self, messages, delays=None):
         self._messages = list(messages)
+        # delays[i] is slept after message i is consumed, giving the
+        # thinking-animation task time to tick between messages.
+        self._delays = list(delays) if delays else []
 
     async def recv(self):
         if not self._messages:
             raise asyncio.TimeoutError
+        delay = self._delays.pop(0) if self._delays else 0
+        if delay:
+            await asyncio.sleep(delay)
         return json.dumps(self._messages.pop(0))
 
 
@@ -44,6 +50,24 @@ class CollectResponseTests(unittest.TestCase):
         asyncio.run(client._collect_response(ws))
         self.assertEqual(spoken, ["Hello world.", "How are you?"])
 
+    def test_tool_use_updates_thinking_label(self):
+        import io
+        import contextlib
+        spoken = []
+        client = self._make_client(spoken)
+        ws = FakeWebSocket([
+            {"type": "tool_use", "content": "Searching the web for: Sydney weather"},
+            {"type": "response_token", "content": "It is sunny."},
+            {"type": "response_done"},
+        ], delays=[0.35, 0.35])
+        captured = io.StringIO()
+        with contextlib.redirect_stdout(captured):
+            asyncio.run(client._collect_response(ws))
+        output = captured.getvalue()
+        self.assertIn("Searching the web for: Sydney weather", output)
+        self.assertEqual(output.count("Server:"), 1)
+        self.assertEqual(spoken, ["It is sunny."])
+
     def test_response_done_flushes_trailing_fragment(self):
         spoken = []
         client = self._make_client(spoken)
@@ -53,6 +77,70 @@ class CollectResponseTests(unittest.TestCase):
         ])
         asyncio.run(client._collect_response(ws))
         self.assertEqual(spoken, ["Just a fragment"])
+
+
+
+
+class TextToSpeechDispatchTests(unittest.TestCase):
+    def _bare_client(self, **env):
+        client = object.__new__(client_main.JarvisClient)
+        client.config = client_main.parse_config(env)
+        return client
+
+    def test_piper_preferred_when_available(self):
+        from unittest import mock
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append(command)
+            return mock.Mock(returncode=0)
+
+        with mock.patch("subprocess.run", side_effect=fake_run), \
+                mock.patch.object(client_main.shutil, "which",
+                                  side_effect=lambda name: "/usr/bin/piper" if name == "piper" else None), \
+                mock.patch.object(client_main.os.path, "isfile", return_value=True):
+            asyncio.run(self._bare_client().text_to_speech("Hello there."))
+        self.assertEqual(calls[0], ["piper", "--model", calls[0][2], "--output_file", "output.wav"])
+        self.assertEqual(calls[1], ["mpg123", "-q", "output.wav"])
+
+    def test_falls_back_to_edge_when_no_local_engine(self):
+        from unittest import mock
+        saved = []
+
+        class FakeCommunicate:
+            def __init__(self, text, voice):
+                self.text = text
+
+            def save(self, path):
+                async def _save():
+                    saved.append((self.text, path))
+                return _save()
+
+        fake_edge = mock.Mock()
+        fake_edge.Communicate = FakeCommunicate
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append(command)
+            return mock.Mock(returncode=0)
+
+        with mock.patch.dict("sys.modules", {"edge_tts": fake_edge}), \
+                mock.patch("subprocess.run", side_effect=fake_run), \
+                mock.patch.object(client_main.shutil, "which", return_value=None):
+            asyncio.run(self._bare_client().text_to_speech("Hello there."))
+        self.assertEqual(saved, [("Hello there.", "output.mp3")])
+        self.assertEqual(calls[0], ["mpg123", "-q", "output.mp3"])
+
+    def test_forced_engine_skips_others(self):
+        from unittest import mock
+        fake_edge = mock.Mock()
+        fake_edge.Communicate.return_value.save.return_value = asyncio.sleep(0)
+        with mock.patch.dict("sys.modules", {"edge_tts": fake_edge}), \
+                mock.patch.object(client_main.subprocess, "run",
+                                  return_value=mock.Mock(returncode=0)), \
+                mock.patch.object(client_main.shutil, "which", return_value=None) as which:
+            asyncio.run(self._bare_client(TTS_ENGINE="edge").text_to_speech("Hi."))
+        which.assert_not_called()  # edge needs no local binary probe
 
 
 if __name__ == "__main__":

@@ -89,6 +89,23 @@ setup_client() {
     pip install --upgrade pip -q
     pip install -r requirements.txt
 
+    # Local TTS (Piper): download the voice model once so speech works
+    # offline and never hits the edge-tts 503s. Layout:
+    #   https://huggingface.co/rhasspy/piper-voices/resolve/main/<lang>/<lang_region>/<voice>/<voice>.onnx
+    PIPER_VOICE="${PIPER_VOICE:-en_US-lessac-medium}"
+    VOICE_DIR="$HOME/.local/share/piper"
+    if [ ! -f "$VOICE_DIR/$PIPER_VOICE.onnx" ]; then
+        IFS='-' read -ra _PIPER_PARTS <<< "$PIPER_VOICE"
+        _LANG_REGION="${_PIPER_PARTS[0]}"; _VOICE_NAME="${_PIPER_PARTS[1]}"; _QUALITY="${_PIPER_PARTS[2]}"
+        _LANG="${_LANG_REGION%%_*}"
+        echo "Downloading Piper voice $PIPER_VOICE ..."
+        mkdir -p "$VOICE_DIR"
+        curl -fL -o "$VOICE_DIR/$PIPER_VOICE.onnx" \
+            "https://huggingface.co/rhasspy/piper-voices/resolve/main/$_LANG/$_LANG_REGION/$_VOICE_NAME/$_QUALITY/$PIPER_VOICE.onnx"
+        curl -fL -o "$VOICE_DIR/$PIPER_VOICE.onnx.json" \
+            "https://huggingface.co/rhasspy/piper-voices/resolve/main/$_LANG/$_LANG_REGION/$_VOICE_NAME/$_QUALITY/$PIPER_VOICE.onnx.json"
+    fi
+
     echo "✅ Client setup complete"
     cd ..
 }
