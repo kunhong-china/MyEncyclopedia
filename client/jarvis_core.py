@@ -201,3 +201,22 @@ class EnergyVAD:
         if self.speech_seen and now - self._last_speech_at >= self.silence_duration:
             return "done"
         return "continue"
+
+
+# openwakeword 0.4.x loads pre-trained models by file path, not by name:
+# Model(wakeword_model_paths=[...]). The registry keys below are the
+# names in openwakeword.models; prediction dicts are keyed by the ONNX
+# file stem (e.g. "hey_jarvis_v0.1"), derived from the model path.
+WAKE_WORD_REGISTRY = {
+    "jarvis": "hey_jarvis",
+    "hey_jarvis": "hey_jarvis",
+    "alexa": "alexa",
+    "hey_mycroft": "hey_mycroft",
+    "timer": "timer",
+    "weather": "weather",
+}
+
+
+def wakeword_registry_name(wake_word):
+    """Map a user-facing wake word (WAKE_WORD) to an openwakeword.models key."""
+    return WAKE_WORD_REGISTRY.get(wake_word.strip().lower(), wake_word.strip())

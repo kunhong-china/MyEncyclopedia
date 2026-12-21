@@ -88,3 +88,18 @@ class ProtocolTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WakeWordRegistryTests(unittest.TestCase):
+    def test_user_word_maps_to_registry_key(self):
+        self.assertEqual(core.wakeword_registry_name("jarvis"), "hey_jarvis")
+        self.assertEqual(core.wakeword_registry_name("Hey_Jarvis"), "hey_jarvis")
+        self.assertEqual(core.wakeword_registry_name("alexa"), "alexa")
+
+    def test_unknown_word_passes_through_for_main_to_reject(self):
+        self.assertEqual(core.wakeword_registry_name("custom-phrase"), "custom-phrase")
+
+    def test_detection_uses_predict_file_stem_key(self):
+        # openwakeword 0.4.x predict() is keyed by ONNX file stem.
+        self.assertTrue(core.wake_word_detected({"hey_jarvis_v0.1": 0.9}, "hey_jarvis_v0.1", 0.5))
+        self.assertFalse(core.wake_word_detected({"hey_jarvis_v0.1": 0.9}, "hey_jarvis", 0.5))

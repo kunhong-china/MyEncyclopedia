@@ -163,6 +163,19 @@ only after its tests pass, and each tick lands in its own commit.
 - Remaining manual items: live microphone/wake word, a real 06:00
   briefing, and vision with a configured `VISION_MODEL`.
 
+
+### 9. Fix: openwakeword 0.4.x API (reported from Omarchy client) - done
+
+- `Model(wakeword_models=[...])` no longer exists: in 0.4.0 the
+  constructor takes `wakeword_model_paths` and `predict()` is keyed by
+  ONNX file stem (`hey_jarvis_v0.1`). The client now resolves
+  `WAKE_WORD=jarvis` -> `openwakeword.models["hey_jarvis"]` path and
+  checks that key, reads 1280-sample (80 ms) chunks, and pins
+  `openwakeword==0.4.0` in requirements.
+- Verification: `python3 -m unittest discover` in `client/` (20 tests),
+  plus loading the exact `Model(wakeword_model_paths=[...])`
+  construction in a clean venv (predict on silence -> 0.0).
+
 ## Commit log
 
 | # | Task | Tests |

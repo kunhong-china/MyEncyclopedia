@@ -21,6 +21,7 @@ from jarvis_core import (
     transcribe_frames,
     EnergyVAD,
     wake_word_detected,
+    wakeword_registry_name,
 )
 
 try:
@@ -40,11 +41,21 @@ class JarvisClient:
         self._init_audio()
 
     def _init_models(self):
+        import openwakeword
         from faster_whisper import WhisperModel
         from openwakeword.model import Model
 
-        print(f"Loading wake-word model '{self.config.wake_word}'...")
-        self.oww_model = Model(wakeword_models=[self.config.wake_word])
+        registry_name = wakeword_registry_name(self.config.wake_word)
+        if registry_name not in openwakeword.models:
+            raise ValueError(
+                f"Unknown wake word {self.config.wake_word!r}; "
+                f"available: {', '.join(sorted(openwakeword.models))}"
+            )
+        model_path = openwakeword.models[registry_name]["model_path"]
+        # predict() returns scores keyed by the ONNX file stem.
+        self.wake_word_key = os.path.basename(model_path)[:-len(".onnx")]
+        print(f"Loading wake-word model '{registry_name}' ({self.wake_word_key})...")
+        self.oww_model = Model(wakeword_model_paths=[model_path])
         print(f"Loading Whisper '{self.config.stt_model_size}' model...")
         self.stt_model = WhisperModel(self.config.stt_model_size, device="cpu", compute_type="int8")
 
@@ -88,7 +99,7 @@ class JarvisClient:
 
     def _read_chunk(self):
         # Blocking PyAudio read; run off the event loop in the caller.
-        return self.stream.read(1024)
+        return self.stream.read(1280)  # 80 ms @ 16 kHz, as openwakeword expects
 
     async def _record_prompt(self):
         """Collect speech until VAD silence (or max duration), then transcribe."""
@@ -177,7 +188,7 @@ class JarvisClient:
             while True:
                 chunk = await asyncio.to_thread(self._read_chunk)
                 if wake_word_detected(
-                    self.oww_model.predict(chunk), self.config.wake_word,
+                    self.oww_model.predict(chunk), self.wake_word_key,
                     self.config.wake_word_threshold,
                 ):
                     print("Wake word detected!")
