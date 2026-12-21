@@ -36,8 +36,7 @@ var (
 	}
 	searchKeywords = []string{
 		"search for", "search the web", "look up", "google",
-		"latest news", "what's the news", "what is the news",
-		"news about", "find out", "check online", "browse the web",
+		"news", "latest", "find out", "check online", "browse the web",
 	}
 	locationRe     = regexp.MustCompile(`(?i)\b(?:in|for|near|at)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)`)
 	markdownLinkRe = regexp.MustCompile(`\[([^\]]+)\]\((https?://[^)\s]+)\)`)

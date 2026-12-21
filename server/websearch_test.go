@@ -15,6 +15,8 @@ func TestDetectWebSearchIntent(t *testing.T) {
 		"Search for the latest news about space",
 		"What's the news today?",
 		"Look up the population of Sydney",
+		"Tell me the latest NBN news.",
+		"Any news about the budget?",
 	} {
 		if !detectWebSearchIntent(prompt) {
 			t.Errorf("expected web search intent for %q", prompt)
