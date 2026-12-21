@@ -179,3 +179,25 @@ class TTSTests(unittest.TestCase):
         # ALSA-first so TTS plays on a bare TTY without a PulseAudio session.
         self.assertEqual(core.player_commands("output.wav")[0], ["aplay", "-q", "output.wav"])
         self.assertEqual(core.player_commands()[0], ["mpg123", "-o", "alsa", "-q", "output.mp3"])
+
+
+class CleanSpokenTextTests(unittest.TestCase):
+    def test_strips_bold_italic_and_code(self):
+        self.assertEqual(core.clean_spoken_text("**Tue Dec 22:** 26° sunny."),
+                         "Tue Dec 22: 26° sunny.")
+        self.assertEqual(core.clean_spoken_text("It is *warm* and `sunny`!"),
+                         "It is warm and sunny!")
+
+    def test_strips_bullets_headings_and_links(self):
+        self.assertEqual(core.clean_spoken_text("- Sunny today\n- Rain tomorrow"),
+                         "Sunny today Rain tomorrow")
+        self.assertEqual(core.clean_spoken_text("## Sydney weather\nWarm."),
+                         "Sydney weather Warm.")
+        self.assertEqual(core.clean_spoken_text("Check [the forecast](https://example.com)."),
+                         "Check the forecast.")
+
+    def test_stray_asterisks_and_empty(self):
+        self.assertNotIn("*", core.clean_spoken_text("2 * 3 = 6"))
+        self.assertEqual(core.clean_spoken_text(""), "")
+        self.assertEqual(core.clean_spoken_text("**"), "")
+        self.assertEqual(core.clean_spoken_text("Plain sentence."), "Plain sentence.")

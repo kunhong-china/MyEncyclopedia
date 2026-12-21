@@ -18,6 +18,7 @@ from jarvis_core import (
     encode_prompt,
     parse_config,
     parse_message,
+    clean_spoken_text,
     player_commands,
     piper_command,
     espeak_command,
@@ -139,7 +140,8 @@ class JarvisClient:
         TTS_ENGINE=auto tries piper -> espeak -> edge; a named engine
         (piper/espeak/edge) tries only that one.
         """
-        if not text or not text.strip():
+        text = clean_spoken_text(text)
+        if not text:
             return
         runners = {
             "piper": self._tts_piper,

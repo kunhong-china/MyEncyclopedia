@@ -7,6 +7,7 @@ without a microphone, openwakeword, faster-whisper, or a network.
 
 import io
 import json
+import re
 import wave
 from dataclasses import dataclass, field
 
@@ -170,6 +171,29 @@ class SentenceBuffer:
     def flush(self):
         text, self._pending = self._pending.strip(), ""
         return text or None
+
+
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+_MD_LINE_MARKER_RE = re.compile(r"(?m)^\s*(?:#{1,6}\s+|[-*•]\s+|>\s*)")
+
+
+def clean_spoken_text(text):
+    """Strip markdown so TTS does not read out formatting.
+
+    LLM answers arrive with **bold**, *italic*, bullet lists, links
+    and headings; Piper/espeak/edge-tts would otherwise pronounce
+    '*' as "asterisk". Display keeps the markdown; only speech is
+    cleaned. Returns "" if nothing speakable remains.
+    """
+    if not text:
+        return ""
+    cleaned = _MD_LINK_RE.sub(r"\1", text)
+    cleaned = _MD_LINE_MARKER_RE.sub("", cleaned)
+    # Emphasis / code markers, paired or stray.
+    cleaned = re.sub(r"\*\*|__|`|~~", "", cleaned)
+    cleaned = cleaned.replace("*", "").replace("`", "")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
 
 
 # Local engines first: piper is neural and offline; espeak-ng is a
