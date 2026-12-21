@@ -83,10 +83,16 @@ class JarvisClient:
         print(f"Using audio input device: {infos[index]['name']}")
 
     async def _run_local_tts(self, command, text, input_text=True):
-        """Run a local TTS subprocess; return True on success."""
+        """Run a local TTS subprocess; return True on success.
+
+        subprocess.run without text=True requires bytes for input;
+        passing a str raises "memoryview: a byte-like object is
+        required, not 'str'".
+        """
         try:
             result = await asyncio.to_thread(
-                subprocess.run, command, input=text if input_text else None,
+                subprocess.run, command,
+                input=text.encode() if input_text else None,
                 capture_output=True, timeout=60,
             )
             return result.returncode == 0

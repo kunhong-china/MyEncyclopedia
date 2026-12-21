@@ -131,6 +131,15 @@ class TextToSpeechDispatchTests(unittest.TestCase):
         self.assertEqual(saved, [("Hello there.", "output.mp3")])
         self.assertEqual(calls[0], ["mpg123", "-q", "output.mp3"])
 
+    def test_run_local_tts_passes_text_as_bytes(self):
+        # Regression: subprocess.run(input="str") without text=True
+        # raises "memoryview: a byte-like object is required".
+        # `cat` echoes stdin; success proves bytes were passed.
+        import shutil
+        client = self._bare_client()
+        ok = asyncio.run(client._run_local_tts([shutil.which("cat")], "Hello Jarvis."))
+        self.assertTrue(ok)
+
     def test_forced_engine_skips_others(self):
         from unittest import mock
         fake_edge = mock.Mock()
