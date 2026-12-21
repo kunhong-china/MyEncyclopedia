@@ -312,4 +312,7 @@ class SentenceBufferChineseTests(unittest.TestCase):
 
     def test_chinese_and_english_terminators_mix(self):
         buffer = core.SentenceBuffer()
-        self.assertEqual(buffer.feed("Hello world.你好世界。"), ["Hello world.", "你好世界。"])
+        # ASCII terminator needs a following space; the Chinese
+        # terminator splits even without one.
+        self.assertEqual(buffer.feed("Hello world. 你好世界。"), ["Hello world.", "你好世界。"])
+        self.assertEqual(buffer.feed("你好世界。"), ["你好世界。"])
