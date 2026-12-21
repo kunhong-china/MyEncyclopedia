@@ -154,7 +154,7 @@ class JarvisClient:
             "espeak": self._tts_espeak,
             "edge": self._tts_edge,
         }
-        for engine in tts_engine_order(self.config.tts_engine):
+        for engine in tts_engine_order(self.config.tts_engine, self.config.language):
             ok, path = await runners[engine](text)
             if ok and path:
                 break

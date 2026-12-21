@@ -260,7 +260,11 @@ class SentenceBuffer:
     """Accumulate streamed tokens and release only complete sentences,
     so TTS speaks fluent sentences instead of one token at a time."""
 
+    # ASCII terminators need a following space (so "3.14" is not a
+    # cut); Chinese terminators are followed directly by the next
+    # sentence, so they cut unconditionally.
     _TERMINATORS = ".!?"
+    _CJK_TERMINATORS = "。！？"
 
     def __init__(self):
         self._pending = ""
@@ -271,6 +275,9 @@ class SentenceBuffer:
         while True:
             cut = None
             for i, ch in enumerate(self._pending):
+                if ch in self._CJK_TERMINATORS:
+                    cut = i + 1
+                    break
                 if ch in self._TERMINATORS and (i + 1 == len(self._pending) or self._pending[i + 1].isspace()):
                     cut = i + 1
                     break
@@ -313,10 +320,18 @@ def clean_spoken_text(text):
 _LOCAL_FIRST = ("piper", "espeak", "edge")
 
 
-def tts_engine_order(engine):
-    """Engines to try, in order, for a configured TTS_ENGINE value."""
+def tts_engine_order(engine, language="en"):
+    """Engines to try, in order, for a configured TTS_ENGINE value.
+
+    For Mandarin, "auto" tries the online neural edge-tts voice
+    first: local Piper only has a medium-quality zh voice and
+    sounds robotic, whereas edge-tts Mandarin is far more natural.
+    Piper (offline) and espeak remain as fallbacks.
+    """
     engine = str(engine).strip().lower()
     if engine == "auto":
+        if normalize_language(language) == "zh":
+            return ["edge", "piper", "espeak"]
         return list(_LOCAL_FIRST)
     if engine in _LOCAL_FIRST:
         return [engine]

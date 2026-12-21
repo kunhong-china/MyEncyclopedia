@@ -162,6 +162,10 @@ class TTSTests(unittest.TestCase):
 
     def test_engine_order(self):
         self.assertEqual(core.tts_engine_order("auto"), ["piper", "espeak", "edge"])
+        # Mandarin: edge neural voice first (Piper zh sounds robotic),
+        # local engines as offline fallbacks.
+        self.assertEqual(core.tts_engine_order("auto", "zh"), ["edge", "piper", "espeak"])
+        self.assertEqual(core.tts_engine_order("piper", "zh"), ["piper"])
         self.assertEqual(core.tts_engine_order("piper"), ["piper"])
         self.assertEqual(core.tts_engine_order("espeak"), ["espeak"])
         self.assertEqual(core.tts_engine_order("edge"), ["edge"])
@@ -296,3 +300,16 @@ class WakeWordDetectorTests(unittest.TestCase):
         d = core.WakeWordDetector()
         self.assertFalse(d.feed({}, "hey_jarvis_v0.1"))
         self.assertFalse(d.feed(None, "hey_jarvis_v0.1"))
+
+
+class SentenceBufferChineseTests(unittest.TestCase):
+    def test_splits_on_chinese_terminators_without_spaces(self):
+        buffer = core.SentenceBuffer()
+        self.assertEqual(buffer.feed("悉尼属于亚热带气候"), [])
+        self.assertEqual(buffer.feed("，四季分明。冬季凉爽"), ["悉尼属于亚热带气候，四季分明。"])
+        self.assertEqual(buffer.feed("，不太冷！夏天则炎热。"), ["冬季凉爽，不太冷！", "夏天则炎热。"])
+        self.assertIsNone(buffer.flush())
+
+    def test_chinese_and_english_terminators_mix(self):
+        buffer = core.SentenceBuffer()
+        self.assertEqual(buffer.feed("Hello world.你好世界。"), ["Hello world.", "你好世界。"])
