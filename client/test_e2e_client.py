@@ -101,7 +101,7 @@ class TextToSpeechDispatchTests(unittest.TestCase):
                 mock.patch.object(client_main.os.path, "isfile", return_value=True):
             asyncio.run(self._bare_client().text_to_speech("Hello there."))
         self.assertEqual(calls[0], ["piper", "--model", calls[0][2], "--output_file", "output.wav"])
-        self.assertEqual(calls[1], ["mpg123", "-q", "output.wav"])
+        self.assertEqual(calls[1], ["aplay", "-q", "output.wav"])
 
     def test_falls_back_to_edge_when_no_local_engine(self):
         from unittest import mock
@@ -129,7 +129,7 @@ class TextToSpeechDispatchTests(unittest.TestCase):
                 mock.patch.object(client_main.shutil, "which", return_value=None):
             asyncio.run(self._bare_client().text_to_speech("Hello there."))
         self.assertEqual(saved, [("Hello there.", "output.mp3")])
-        self.assertEqual(calls[0], ["mpg123", "-q", "output.mp3"])
+        self.assertEqual(calls[0], ["mpg123", "-o", "alsa", "-q", "output.mp3"])
 
     def test_run_local_tts_passes_text_as_bytes(self):
         # Regression: subprocess.run(input="str") without text=True

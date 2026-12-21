@@ -210,12 +210,24 @@ def espeak_command(binary, output_path, text):
 def player_commands(path="output.mp3"):
     """Audio-player fallbacks as argv lists (never shell strings).
 
-    Works for both MP3 (edge-tts) and WAV (piper/espeak) output.
+    ALSA players come first so playback works on a bare TTY console
+    with no graphical session / PulseAudio-PipeWire server running.
+    WAV (piper/espeak) uses aplay; MP3 (edge-tts) uses mpg123 with
+    the ALSA output explicitly selected.
     """
+    ffplay = ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", path]
+    if path.lower().endswith(".wav"):
+        return [
+            ["aplay", "-q", path],
+            ["mpg123", "-o", "alsa", "-q", path],
+            ["paplay", path],
+            ffplay,
+        ]
     return [
+        ["mpg123", "-o", "alsa", "-q", path],
         ["mpg123", "-q", path],
         ["paplay", path],
-        ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", path],
+        ffplay,
     ]
 
 

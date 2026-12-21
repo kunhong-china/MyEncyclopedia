@@ -176,5 +176,6 @@ class TTSTests(unittest.TestCase):
                          ["piper", "--model", "/v.onnx", "--output_file", "output.wav"])
         self.assertEqual(core.espeak_command("espeak-ng", "output.wav", "hi"),
                          ["espeak-ng", "-v", "en", "-w", "output.wav", "hi"])
-        self.assertEqual(core.player_commands("output.wav")[0], ["mpg123", "-q", "output.wav"])
-        self.assertEqual(core.player_commands()[0], ["mpg123", "-q", "output.mp3"])
+        # ALSA-first so TTS plays on a bare TTY without a PulseAudio session.
+        self.assertEqual(core.player_commands("output.wav")[0], ["aplay", "-q", "output.wav"])
+        self.assertEqual(core.player_commands()[0], ["mpg123", "-o", "alsa", "-q", "output.mp3"])
