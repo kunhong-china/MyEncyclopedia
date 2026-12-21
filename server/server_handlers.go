@@ -96,34 +96,99 @@ promptLoop:
 			continue
 		}
 
-		effectivePrompt := msg.Content
-		// Agent loop: let the model decide which tools it wants
-		// (web_search, wikipedia, math) instead of matching prompt
-		// strings. Each call is announced via a tool_use message so
-		// the client can show what is happening while thinking.
-		// Falls back to the plain prompt on error or no tool calls.
-		if calls, err := s.ollamaClient.ChatWithTools(msg.Content); err == nil && len(calls) > 0 {
-			var results []string
-			for _, call := range calls {
-				log.Printf("🧰 [%s] Tool: %s", clientAddr, toolUseLabel(call))
-				conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				if err := conn.WriteJSON(Message{Type: "tool_use", Content: toolUseLabel(call)}); err != nil {
-					log.Printf("❌ Write error to %s: %v", clientAddr, err)
-					s.cleanupClient(conn)
+		// Agent phase runs in a goroutine so a cancel (or a fresh
+		// prompt) arriving during the tool decision / tool execution
+		// interrupts it immediately instead of waiting out the 30 s
+		// chat timeout. The goroutine reports tool_use events and the
+		// final effective prompt; this loop owns all conn writes.
+		type agentEvent struct {
+			kind   string // "tool_use" or "done"
+			call   ToolCall
+			prompt string
+		}
+		agentEvents := make(chan agentEvent, 8)
+		agentCtx, cancelAgent := context.WithCancel(context.Background())
+		go func() {
+			send := func(ev agentEvent) bool {
+				select {
+				case agentEvents <- ev:
+					return true
+				case <-agentCtx.Done():
+					return false
+				}
+			}
+			if calls, err := s.ollamaClient.ChatWithTools(agentCtx, msg.Content); err == nil && len(calls) > 0 {
+				var results []string
+				for _, call := range calls {
+					if agentCtx.Err() != nil {
+						return
+					}
+					if !send(agentEvent{kind: "tool_use", call: call}) {
+						return
+					}
+					if result, ok := s.executeToolCall(agentCtx, call); ok && result != "" {
+						results = append(results, result)
+					}
+				}
+				if len(results) > 0 {
+					send(agentEvent{kind: "done", prompt: augmentPromptWithResults(msg.Content, results)})
 					return
 				}
-				if result, ok := s.executeToolCall(call); ok && result != "" {
-					results = append(results, result)
-				}
 			}
-			if len(results) > 0 {
-				effectivePrompt = augmentPromptWithResults(msg.Content, results)
+			if agentCtx.Err() != nil {
+				return
 			}
-		} else if augmented, ok := s.webSearchPrompt(msg.Content); ok {
 			// Safety net: the model declined to call a tool, but
 			// the prompt clearly needs fresh data (weather/news).
-			log.Printf("🌐 [%s] Web search used (intent fallback) for: %s", clientAddr, msg.Content)
-			effectivePrompt = augmented
+			if augmented, ok := s.webSearchPrompt(agentCtx, msg.Content); ok {
+				send(agentEvent{kind: "done", prompt: augmented})
+				return
+			}
+			send(agentEvent{kind: "done", prompt: msg.Content})
+		}()
+
+		var effectivePrompt string
+		interrupted := false
+	agentLoop:
+		for {
+			select {
+			case err := <-readerDone:
+				cancelAgent()
+				log.Printf("📴 Client %s disconnected: %v", clientAddr, err)
+				s.cleanupClient(conn)
+				return
+			case next := <-msgChan:
+				if next.Type == "prompt" {
+					pending = &next
+				}
+				cancelAgent()
+				interrupted = true
+				break agentLoop
+			case ev := <-agentEvents:
+				switch ev.kind {
+				case "tool_use":
+					log.Printf("🧰 [%s] Tool: %s", clientAddr, toolUseLabel(ev.call))
+					conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+					if err := conn.WriteJSON(Message{Type: "tool_use", Content: toolUseLabel(ev.call)}); err != nil {
+						log.Printf("❌ Write error to %s: %v", clientAddr, err)
+						cancelAgent()
+						s.cleanupClient(conn)
+						return
+					}
+				case "done":
+					effectivePrompt = ev.prompt
+					break agentLoop
+				}
+			}
+		}
+		cancelAgent()
+		if interrupted {
+			// End the cancelled stream cleanly so the client can
+			// resync and send its combined prompt.
+			if err := conn.WriteJSON(Message{Type: "response_done"}); err != nil {
+				log.Printf("Error sending response_done to %s: %v", clientAddr, err)
+			}
+			continue
 		}
 
 		tokenChan := make(chan string, 32)

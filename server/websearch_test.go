@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -90,7 +91,7 @@ func TestWebSearchPromptAugmentsWithResults(t *testing.T) {
 	server := NewServer("http://127.0.0.1:1", "test")
 	server.moliBin = writeFakeMoli(t, ddgFixture, 0)
 	server.webSearchEnabled = true
-	got, ok := server.webSearchPrompt("What's the weather like in the next 2 days?")
+	got, ok := server.webSearchPrompt(context.Background(), "What's the weather like in the next 2 days?")
 	if !ok {
 		t.Fatal("expected web search to be used")
 	}
@@ -103,15 +104,15 @@ func TestWebSearchPromptFallsBack(t *testing.T) {
 	server := NewServer("http://127.0.0.1:1", "test")
 	server.moliBin = writeFakeMoli(t, "", 1)
 	server.webSearchEnabled = true
-	if _, ok := server.webSearchPrompt("What's the weather like?"); ok {
+	if _, ok := server.webSearchPrompt(context.Background(), "What's the weather like?"); ok {
 		t.Error("failing moli should fall back to the LLM as-is")
 	}
 	server.moliBin = writeFakeMoli(t, ddgFixture, 0)
 	server.webSearchEnabled = false
-	if _, ok := server.webSearchPrompt("What's the weather like?"); ok {
+	if _, ok := server.webSearchPrompt(context.Background(), "What's the weather like?"); ok {
 		t.Error("disabled web search should fall back")
 	}
-	if _, ok := server.webSearchPrompt("Tell me a joke"); ok {
+	if _, ok := server.webSearchPrompt(context.Background(), "Tell me a joke"); ok {
 		t.Error("non-search prompt should fall back")
 	}
 }
@@ -139,7 +140,7 @@ func TestWebSearchPromptFetchesTopSources(t *testing.T) {
 	server := NewServer("http://127.0.0.1:1", "test")
 	server.moliBin = path
 	server.webSearchEnabled = true
-	got, ok := server.webSearchPrompt("What's the weather like in the next 2 days?")
+	got, ok := server.webSearchPrompt(context.Background(), "What's the weather like in the next 2 days?")
 	if !ok || !strings.Contains(got, "Source pages:") || !strings.Contains(got, "SOURCE PAGE 28 degrees") {
 		t.Fatalf("augmented prompt missing fetched source pages: ok=%v got=%s", ok, got)
 	}

@@ -146,3 +146,62 @@ func TestCancelInterruptsSlowGeneration(t *testing.T) {
 		t.Fatalf("after math = %+v, want response_done", msg)
 	}
 }
+
+func TestCancelInterruptsSlowToolDecision(t *testing.T) {
+	// /api/chat blocks until the request context is cancelled (the
+	// thinking model can take far longer than a voice interrupt
+	// should tolerate); a cancel must end the stream promptly.
+	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/chat" {
+			// Block like a slow thinking model; self-terminate so
+			// httptest.Close() does not wait on this handler.
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer ollama.Close()
+
+	server := NewServer(ollama.URL, "test-model")
+	app := httptest.NewServer(newRouter(server, NewScheduler()))
+	defer app.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(app.URL, "http")+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	readOne := func(timeout time.Duration) Message {
+		_ = conn.SetReadDeadline(time.Now().Add(timeout))
+		var msg Message
+		if err := conn.ReadJSON(&msg); err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		return msg
+	}
+
+	if err := conn.WriteJSON(Message{Type: "prompt", Content: "Write a very long story"}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond) // let the agent phase start
+	if err := conn.WriteJSON(Message{Type: "cancel", Content: ""}); err != nil {
+		t.Fatal(err)
+	}
+	// Must be answered well before the old 30 s chat timeout.
+	if msg := readOne(3 * time.Second); msg.Type != "response_done" {
+		t.Fatalf("after cancel = %+v, want response_done", msg)
+	}
+	if err := conn.WriteJSON(Message{Type: "prompt", Content: "What is 9 * 9?"}); err != nil {
+		t.Fatal(err)
+	}
+	if msg := readOne(3 * time.Second); msg.Type != "response_token" || msg.Content != "The answer is 81." {
+		t.Fatalf("math answer = %+v", msg)
+	}
+	if msg := readOne(3 * time.Second); msg.Type != "response_done" {
+		t.Fatalf("after math = %+v, want response_done", msg)
+	}
+}

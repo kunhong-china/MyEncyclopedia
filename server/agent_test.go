@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -51,7 +52,7 @@ func TestChatWithToolsParsesObjectAndStringArguments(t *testing.T) {
 	]},"done":true}`, nil)
 	defer ollama.Close()
 
-	calls, err := NewOllamaClient(ollama.URL, "test").ChatWithTools("weather and maths?")
+	calls, err := NewOllamaClient(ollama.URL, "test").ChatWithTools(context.Background(), "weather and maths?")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +70,7 @@ func TestChatWithToolsParsesObjectAndStringArguments(t *testing.T) {
 func TestChatWithToolsNoCalls(t *testing.T) {
 	ollama := chatMock(t, `{"message":{"role":"assistant","content":"ha ha"},"done":true}`, nil)
 	defer ollama.Close()
-	calls, err := NewOllamaClient(ollama.URL, "test").ChatWithTools("Tell me a joke")
+	calls, err := NewOllamaClient(ollama.URL, "test").ChatWithTools(context.Background(), "Tell me a joke")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,20 +84,20 @@ func TestChatWithToolsHTTPError(t *testing.T) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
 	defer ollama.Close()
-	if _, err := NewOllamaClient(ollama.URL, "test").ChatWithTools("hi"); err == nil {
+	if _, err := NewOllamaClient(ollama.URL, "test").ChatWithTools(context.Background(), "hi"); err == nil {
 		t.Error("expected error on HTTP 500")
 	}
 }
 
 func TestExecuteToolCallMathAndUnknown(t *testing.T) {
 	s := NewServer("http://127.0.0.1:1", "test")
-	if got, ok := s.executeToolCall(ToolCall{Name: "math", Arguments: map[string]string{"expression": "6 * 7"}}); !ok || got != "The answer is 42." {
+	if got, ok := s.executeToolCall(context.Background(), ToolCall{Name: "math", Arguments: map[string]string{"expression": "6 * 7"}}); !ok || got != "The answer is 42." {
 		t.Errorf("math = %q ok=%v", got, ok)
 	}
-	if _, ok := s.executeToolCall(ToolCall{Name: "nope", Arguments: map[string]string{}}); ok {
+	if _, ok := s.executeToolCall(context.Background(), ToolCall{Name: "nope", Arguments: map[string]string{}}); ok {
 		t.Error("unknown tool should report not ok")
 	}
-	if _, ok := s.executeToolCall(ToolCall{Name: "web_search", Arguments: map[string]string{}}); ok {
+	if _, ok := s.executeToolCall(context.Background(), ToolCall{Name: "web_search", Arguments: map[string]string{}}); ok {
 		t.Error("empty query should report not ok")
 	}
 }
@@ -105,7 +106,7 @@ func TestExecuteToolCallWebSearchUsesMoli(t *testing.T) {
 	s := NewServer("http://127.0.0.1:1", "test")
 	s.moliBin = writeFakeMoli(t, ddgFixture, 0)
 	s.webSearchEnabled = true
-	got, ok := s.executeToolCall(ToolCall{Name: "web_search", Arguments: map[string]string{"query": "Sydney weather"}})
+	got, ok := s.executeToolCall(context.Background(), ToolCall{Name: "web_search", Arguments: map[string]string{"query": "Sydney weather"}})
 	if !ok {
 		t.Fatal("expected web_search to succeed with fake moli")
 	}
@@ -221,5 +222,33 @@ func TestAgentLoopIntentFallbackWhenNoToolCalls(t *testing.T) {
 	}
 	if !strings.Contains(recorded, "Sunny on Tuesday") {
 		t.Errorf("fallback prompt missing search results: %s", recorded)
+	}
+}
+
+func TestChatWithToolsStopsOnContextCancel(t *testing.T) {
+	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Block like a slow model; self-terminate so Close() returns.
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer ollama.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := NewOllamaClient(ollama.URL, "test").ChatWithTools(ctx, "hi")
+		done <- err
+	}()
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("expected error after cancel")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("ChatWithTools did not return after context cancel")
 	}
 }

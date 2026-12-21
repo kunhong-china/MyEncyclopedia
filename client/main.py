@@ -340,6 +340,8 @@ class JarvisClient:
                     status[0] = data.get("content") or "Thinking"
                     continue
                 if data.get("type") in ("response_token", "response"):
+                    if not data.get("content"):
+                        continue  # empty heartbeat chunk; keep waiting
                     if first_token:
                         stop_event.set()
                         print("\nServer: ", end="", flush=True)

@@ -76,11 +76,16 @@ func (c *OllamaClient) Generate(ctx context.Context, prompt string, tokenChan ch
 			return // Channel still closes via defer
 		}
 
-		select {
-		case tokenChan <- response.Response:
-		case <-ctx.Done():
-			return
+		if response.Response != "" {
+			select {
+			case tokenChan <- response.Response:
+			case <-ctx.Done():
+				return
+			}
 		}
+		// Empty chunks are the thinking phase's heartbeat; forwarding
+		// them would stop the client's Thinking indicator and look
+		// like a hang, so only real content is sent.
 		if response.Done {
 			break // Ollama signals stream complete, defer closes channel
 		}

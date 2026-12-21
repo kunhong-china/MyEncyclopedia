@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 )
 
 // Agent tool calling: instead of matching prompt strings, ask the model
@@ -86,7 +85,7 @@ var agentTools = []chatToolDef{
 	},
 }
 
-func (c *OllamaClient) ChatWithTools(prompt string) ([]ToolCall, error) {
+func (c *OllamaClient) ChatWithTools(ctx context.Context, prompt string) ([]ToolCall, error) {
 	payload, _ := json.Marshal(chatRequest{
 		Model:    c.Model,
 		Messages: []chatMessage{{Role: "user", Content: prompt}},
@@ -94,8 +93,12 @@ func (c *OllamaClient) ChatWithTools(prompt string) ([]ToolCall, error) {
 		Stream:   false,
 		Think:    false,
 	})
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Post(c.Endpoint+"/api/chat", "application/json", bytes.NewBuffer(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoint+"/api/chat", bytes.NewBuffer(payload))
+	if err != nil {
+		return nil, fmt.Errorf("building chat request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("chat request failed: %w", err)
 	}
@@ -123,7 +126,7 @@ func (c *OllamaClient) ChatWithTools(prompt string) ([]ToolCall, error) {
 	return calls, nil
 }
 
-func (s *Server) executeToolCall(call ToolCall) (string, bool) {
+func (s *Server) executeToolCall(ctx context.Context, call ToolCall) (string, bool) {
 	switch call.Name {
 	case "math":
 		expr := strings.TrimSpace(call.Arguments["expression"])
@@ -146,7 +149,7 @@ func (s *Server) executeToolCall(call ToolCall) (string, bool) {
 		if query == "" || !s.webSearchEnabled {
 			return "", false
 		}
-		results, err := s.searchWeb(context.Background(), query)
+		results, err := s.searchWeb(ctx, query)
 		if err != nil {
 			return "", false
 		}
@@ -154,7 +157,7 @@ func (s *Server) executeToolCall(call ToolCall) (string, bool) {
 		for i, result := range results {
 			fmt.Fprintf(&b, "%d. %s - %s (%s)\n", i+1, result.Title, result.Snippet, result.URL)
 		}
-		if pages := s.fetchTopSources(context.Background(), results); len(pages) > 0 {
+		if pages := s.fetchTopSources(ctx, results); len(pages) > 0 {
 			b.WriteString("\nSource pages:\n")
 			for i, page := range pages {
 				fmt.Fprintf(&b, "\n--- Source %d ---\n%s\n", i+1, page)

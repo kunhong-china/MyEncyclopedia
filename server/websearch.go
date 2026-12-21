@@ -258,7 +258,7 @@ func (s *Server) fetchTopSources(ctx context.Context, results []SearchResult) []
 
 // webSearchPrompt returns an LLM prompt augmented with fresh search
 // results, or ("", false) when the prompt should go to the LLM as-is.
-func (s *Server) webSearchPrompt(prompt string) (string, bool) {
+func (s *Server) webSearchPrompt(ctx context.Context, prompt string) (string, bool) {
 	if !s.webSearchEnabled || !detectWebSearchIntent(prompt) {
 		return "", false
 	}
@@ -267,7 +267,7 @@ func (s *Server) webSearchPrompt(prompt string) (string, bool) {
 		location = extractLocation(prompt)
 	}
 	query := buildSearchQuery(prompt, location)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	results, err := s.searchWeb(ctx, query)
 	if err != nil {
