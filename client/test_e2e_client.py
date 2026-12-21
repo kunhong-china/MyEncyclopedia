@@ -94,3 +94,44 @@ class AudioLifecycleTests(unittest.TestCase):
         stream = FakeStream(active=True)
         self._client_with_stream(stream)._restart_audio_stream()
         self.assertEqual((stream.stops, stream.starts, stream.active), (1, 0, False))
+
+
+class SlowFirstTokenTests(unittest.TestCase):
+    """Regression: muse_512k takes >10s before its first token; the
+    client must not give up after the short inter-token idle timeout."""
+
+    def _make_client(self, spoken, first_timeout, idle_timeout):
+        client = object.__new__(client_main.JarvisClient)
+        client.config = client_main.parse_config({})
+        client.config.response_first_token_timeout = first_timeout
+        client.config.response_idle_timeout = idle_timeout
+
+        async def fake_tts(text):
+            spoken.append(text)
+
+        client.text_to_speech = fake_tts
+        return client
+
+    def test_waits_for_slow_first_token(self):
+        class SlowSocket(FakeWebSocket):
+            async def recv(self):
+                if not self._messages:
+                    raise asyncio.TimeoutError
+                await asyncio.sleep(0.15)  # slow first token, then idle timeout
+                return json.dumps(self._messages.pop(0))
+
+        spoken = []
+        client = self._make_client(spoken, first_timeout=2.0, idle_timeout=0.05)
+        asyncio.run(client._collect_response(
+            SlowSocket([{"type": "response_token", "content": "Hello there"}])))
+        self.assertEqual(spoken, ["Hello there"])
+
+    def test_gives_up_when_first_token_never_arrives(self):
+        class DeadSocket:
+            async def recv(self):
+                raise asyncio.TimeoutError
+
+        spoken = []
+        client = self._make_client(spoken, first_timeout=0.05, idle_timeout=0.05)
+        asyncio.run(client._collect_response(DeadSocket()))
+        self.assertEqual(spoken, [])

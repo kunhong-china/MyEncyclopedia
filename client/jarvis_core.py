@@ -19,7 +19,8 @@ class ClientConfig:
     stt_model_size: str = "base"
     recording_duration: float = 5.0
     reconnect_delay: float = 5.0
-    response_idle_timeout: float = 1.5
+    response_idle_timeout: float = 15.0
+    response_first_token_timeout: float = 90.0
     vad_rms_threshold: float = 0.0  # 0 => adaptive (calibrate from noise floor)
     vad_min_duration: float = 2.0
     vad_min_speech_duration: float = 0.5
@@ -50,7 +51,8 @@ def parse_config(env):
         stt_model_size=str(env.get("STT_MODEL_SIZE", ClientConfig.stt_model_size)),
         recording_duration=_as_float(env, "RECORDING_DURATION", 5.0),
         reconnect_delay=_as_float(env, "RECONNECT_DELAY", 5.0),
-        response_idle_timeout=_as_float(env, "RESPONSE_IDLE_TIMEOUT", 1.5),
+        response_idle_timeout=_as_float(env, "RESPONSE_IDLE_TIMEOUT", 15.0),
+        response_first_token_timeout=_as_float(env, "RESPONSE_FIRST_TOKEN_TIMEOUT", 90.0),
         vad_rms_threshold=_as_float(env, "VAD_RMS_THRESHOLD", 0.0),
         vad_min_duration=_as_float(env, "VAD_MIN_DURATION", 2.0),
         vad_min_speech_duration=_as_float(env, "VAD_MIN_SPEECH_DURATION", 0.5),

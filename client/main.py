@@ -175,11 +175,17 @@ class JarvisClient:
         """Consume response_token messages until response_done (or idle
         timeout); speak complete sentences as they arrive."""
         buffer = SentenceBuffer()
+        first_token = True
         while True:
+            # A thinking model can take many seconds before its first
+            # token; only the gap *between* tokens should be short.
+            timeout = (self.config.response_first_token_timeout if first_token
+                       else self.config.response_idle_timeout)
             try:
-                raw = await asyncio.wait_for(websocket.recv(), timeout=self.config.response_idle_timeout)
+                raw = await asyncio.wait_for(websocket.recv(), timeout=timeout)
             except asyncio.TimeoutError:
                 break
+            first_token = False
             data = parse_message(raw)
             if not data:
                 continue
@@ -197,7 +203,9 @@ class JarvisClient:
         from websockets import connect
 
         print(f"Jarvis is listening... (Wake word: {self.config.wake_word})")
-        async with connect(self.config.server_url) as websocket:
+        # Disable client keepalive pings: the Go server's synchronous
+        # ReadJSON loop can miss the ping deadline and drop the session.
+        async with connect(self.config.server_url, ping_interval=None, ping_timeout=None) as websocket:
             # Optional cached briefing pushed on connect.
             try:
                 data = parse_message(await asyncio.wait_for(websocket.recv(), timeout=2.0))
