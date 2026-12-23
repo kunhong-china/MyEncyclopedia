@@ -101,8 +101,6 @@ class CollectResponseTests(unittest.TestCase):
         self.assertEqual(spoken, ["Just a fragment"])
 
 
-
-
 class RecordPromptResilienceTests(unittest.TestCase):
     def test_transient_stream_errors_do_not_crash_recording(self):
         client = object.__new__(client_main.JarvisClient)
@@ -150,6 +148,39 @@ class FakeBlockingProcess:
     def terminate(self):
         self.terminated = True
         self.returncode = -15
+        self._release.set()
+
+    async def communicate(self, input=None):
+        self.started.set()
+        await self._release.wait()
+        return b"", b""
+
+    async def wait(self):
+        self.started.set()
+        await self._release.wait()
+        if self.returncode is None:
+            self.returncode = 0
+        return self.returncode
+
+
+class FakeDeafProcess:
+    """Stand-in for a player that ignores SIGTERM (e.g. stuck flushing
+    an ALSA/Pulse buffer): blocks until kill() is called."""
+
+    def __init__(self, calls, argv):
+        self.returncode = None
+        self.terminated = False
+        self.killed = False
+        self.started = asyncio.Event()
+        self._release = asyncio.Event()
+        calls.append(list(argv))
+
+    def terminate(self):
+        self.terminated = True  # deaf: keeps playing
+
+    def kill(self):
+        self.killed = True
+        self.returncode = -9
         self._release.set()
 
     async def communicate(self, input=None):
@@ -228,6 +259,84 @@ class SpeechCancelRealPathTests(unittest.TestCase):
                 await asyncio.sleep(0.1)
                 self.assertEqual(len(procs), 1)  # old sentence never reached a player
         asyncio.run(run())
+
+    def test_cancel_kills_player_that_ignores_sigterm(self):
+        # Regression: a player ignoring SIGTERM used to outlive
+        # _cancel_speech, so the next sentence spawned a second
+        # player and two TTS voices ran at once.
+        from unittest import mock
+        calls, procs = [], []
+        client = self._bare()
+        async def instant_synth_deaf_player(*argv, **kwargs):
+            proc = FakePlayerProcess(calls, argv) if argv[0] == "piper" \
+                else FakeDeafProcess(calls, argv)
+            procs.append(proc)
+            return proc
+        async def run():
+            with mock.patch.object(client_main.asyncio, "create_subprocess_exec",
+                                   side_effect=instant_synth_deaf_player), \
+                 mock.patch.object(client_main.shutil, "which", return_value="/usr/bin/piper"), \
+                 mock.patch.object(client_main.os.path, "isfile", return_value=True):
+                client._queue_speech("First sentence.")
+                for _ in range(40):
+                    if len(procs) >= 2:
+                        break
+                    await asyncio.sleep(0.05)
+                self.assertEqual(len(procs), 2)  # synthesis + player
+                await asyncio.wait_for(procs[1].started.wait(), timeout=2.0)
+                await asyncio.wait_for(client._cancel_speech(), timeout=10.0)
+                self.assertTrue(procs[1].terminated)
+                self.assertTrue(procs[1].killed)  # SIGTERM ignored -> SIGKILL
+                self.assertEqual(procs[1].returncode, -9)  # dead before cancel returns
+                self.assertIsNone(client._speech_state()["worker"])
+                # The next sentence may only start once the old player is dead.
+                client._queue_speech("Second sentence.")
+                for _ in range(40):
+                    if len(procs) >= 4:
+                        break
+                    await asyncio.sleep(0.05)
+                self.assertEqual(len(procs), 4)
+                self.assertEqual(procs[1].returncode, -9)
+                procs[3].kill()  # tidy up the second playback
+                await asyncio.wait_for(client._cancel_speech(), timeout=10.0)
+        asyncio.run(run())
+
+    def test_cancel_timeout_keeps_single_worker(self):
+        # Regression: when the worker suppressed cancellation past the
+        # cancel timeout, _cancel_speech cleared the worker reference
+        # and the next _queue_speech spawned a second worker sharing
+        # the queue, so two TTS voices ran at once.
+        release = asyncio.Event()
+        spoken = []
+        client = self._bare()
+        async def stubborn_tts(text):
+            if text == "First sentence.":
+                while True:
+                    try:
+                        await release.wait()
+                        break
+                    except asyncio.CancelledError:
+                        continue  # suppress every cancel, like a retry loop
+                return
+            spoken.append(text)
+        client.text_to_speech = stubborn_tts
+        async def run():
+            client._queue_speech("First sentence.")
+            for _ in range(40):
+                if client._speech_state()["active_gen"] is not None:
+                    break
+                await asyncio.sleep(0.05)
+            old_worker = client._speech_state()["worker"]
+            self.assertIsNotNone(old_worker)
+            await asyncio.wait_for(client._cancel_speech(timeout=0.3), timeout=5.0)
+            self.assertFalse(old_worker.done())  # cancel timed out
+            self.assertIs(client._speech_state()["worker"], old_worker)  # not cleared
+            client._queue_speech("Second sentence.")
+            self.assertIs(client._speech_state()["worker"], old_worker)  # no second worker
+            release.set()
+            await asyncio.wait_for(client._drain_speech(timeout=3.0), timeout=5.0)
+        asyncio.run(run())
+        self.assertEqual(spoken, ["Second sentence."])
 
 
 class TextToSpeechDispatchTests(unittest.TestCase):
@@ -310,10 +419,6 @@ class TextToSpeechDispatchTests(unittest.TestCase):
         which.assert_not_called()  # edge needs no local binary probe
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class FakeStream:
     def __init__(self, active=True):
         self.active = active
@@ -382,6 +487,39 @@ class InterruptTests(unittest.TestCase):
             {"type": "prompt", "content": "What's the weather? in Sydney"},
         ])
         # The interrupted partial answer is never spoken.
+        self.assertEqual(spoken, ["Sunny in Sydney."])
+
+    def test_drain_timeout_does_not_leak_old_tokens(self):
+        """Regression: the cancelled stream's response_done arrives
+        after the drain deadline (slow agent cancel). The drain must
+        not return early and let the next collect queue the old
+        answer's still-buffered tokens at the new generation."""
+        spoken = []
+        client = object.__new__(client_main.JarvisClient)
+        client.config = client_main.parse_config({})
+        client.config.response_first_token_timeout = 2.0
+        client.config.response_idle_timeout = 0.05  # drain deadline: 50 ms
+
+        async def fake_tts(text):
+            spoken.append(text)
+
+        client.text_to_speech = fake_tts
+        stub_mic(client, scores={2: 0.9})
+
+        async def fake_record():
+            return "in Sydney"
+
+        client._record_prompt = fake_record
+        ws = FakeWebSocket([
+            {"type": "response_token", "content": "Partial answer"},
+            # The cancelled stream's response_done arrives late; the
+            # drain times out before it. The new collect must discard
+            # the stale tokens and keep waiting for the new answer.
+            {"type": "response_done"},
+            {"type": "response_token", "content": "Sunny in Sydney."},
+            {"type": "response_done"},
+        ])
+        asyncio.run(client._collect_response(ws, "What's the weather?"))
         self.assertEqual(spoken, ["Sunny in Sydney."])
 
 
@@ -549,3 +687,7 @@ class ThinkingIndicatorTests(unittest.TestCase):
         self.assertEqual(output.count("Server: "), 1)
         self.assertIn("Hello world.", output)
         self.assertEqual(spoken, ["Hello world."])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -112,11 +112,14 @@ class JarvisClient:
                     timeout=60,
                 )
             except asyncio.TimeoutError:
-                proc.terminate()
+                await self._stop_proc(proc)  # don't fall back to another engine while this one lives
                 return False
             except asyncio.CancelledError:
-                if proc.returncode is None:
-                    proc.terminate()
+                if proc is not None:
+                    try:
+                        await asyncio.shield(self._stop_proc(proc))
+                    except asyncio.CancelledError:
+                        pass  # shielded cleanup keeps running; re-raise below
                 raise
             finally:
                 if self._speech_state().get("synth") is proc:
@@ -125,6 +128,36 @@ class JarvisClient:
         except Exception as exc:
             print(f"Local TTS failed ({command[0]}): {exc}")
             return False
+
+    async def _stop_proc(self, proc, timeout=2.0):
+        """Terminate a speech subprocess and await its death, escalating
+        to SIGKILL. Fire-and-forget terminate() is not enough: a player
+        still flushing an audio buffer can outlive the interrupt and
+        overlap the next sentence (two TTS voices at once)."""
+        if proc is None or proc.returncode is not None:
+            return
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+        wait_fut = asyncio.ensure_future(proc.wait())
+        try:
+            await asyncio.wait_for(asyncio.shield(wait_fut), timeout=timeout)
+        except asyncio.TimeoutError:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(asyncio.shield(wait_fut), timeout=timeout)
+            except asyncio.TimeoutError:
+                pass  # SIGKILL is reliable; don't hang the interrupt path
+        except asyncio.CancelledError:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            raise
 
     async def _tts_piper(self, text):
         """Local neural TTS via Piper. Returns (ok, output_path)."""
@@ -155,10 +188,13 @@ class JarvisClient:
     async def _tts_edge(self, text):
         """Online Microsoft Edge TTS (last resort; can return 503)."""
         import edge_tts
+        path = f"output-{uuid.uuid4().hex}.mp3"
         try:
-            path = f"output-{uuid.uuid4().hex}.mp3"
             await edge_tts.Communicate(text, edge_voice_for(self.config.language)).save(path)
             return True, path
+        except asyncio.CancelledError:
+            self._discard_audio_file(path)
+            raise
         except Exception as exc:
             print(f"Error in text-to-speech conversion: {exc}")
             return False, None
@@ -197,17 +233,22 @@ class JarvisClient:
                 )
                 self._speech_state()["player"] = proc
                 await proc.wait()
+                if self._speech_state().get("player") is proc:
+                    self._speech_state()["player"] = None
             except asyncio.CancelledError:
-                if proc is not None and proc.returncode is None:
+                if proc is not None:
                     try:
-                        proc.terminate()
-                    except Exception:
-                        pass
+                        await asyncio.shield(self._stop_proc(proc))
+                    except asyncio.CancelledError:
+                        pass  # shielded cleanup keeps running; re-raise below
                 self._discard_audio_file(path)
                 raise
             except Exception as exc:
                 print(f"Failed to play with {command}: {exc}")
                 continue
+            finally:
+                if proc is not None and self._speech_state().get("player") is proc:
+                    self._speech_state()["player"] = None
             if self._speech_state()["gen"] != gen:
                 self._discard_audio_file(path)
                 return  # interrupted mid-playback; don't try other players
@@ -266,40 +307,57 @@ class JarvisClient:
                 if state["active_gen"] == gen:
                     state["active_gen"] = None
 
-    def _terminate_speech_procs(self):
+    async def _terminate_speech_procs(self, timeout=2.0):
+        """Stop the current synthesis / player subprocesses and await
+        their death (SIGTERM, escalating to SIGKILL)."""
         state = self._speech_state()
+        pairs = []
         for key in ("player", "synth"):
             proc = state.get(key)
-            if proc is not None and proc.returncode is None:
-                try:
-                    proc.terminate()
-                except Exception:
-                    pass
+            if proc is not None:
+                pairs.append((key, proc))
+        for key, proc in pairs:
+            await self._stop_proc(proc, timeout=timeout)
+            if state.get(key) is proc:
+                state[key] = None
 
     async def _cancel_speech(self, timeout=5.0):
         """Stop all current and queued speech (called on interrupt).
 
-        Terminates the player / synthesis subprocesses, cancels the
-        worker, and *awaits* its death before returning, so the next
-        conversation can never overlap a still-playing old sentence.
+        Terminates the player / synthesis subprocesses (awaiting their
+        death, escalating to SIGKILL), cancels the worker, and *awaits*
+        its death before returning, so the next conversation can never
+        overlap a still-playing old sentence. The worker reference is
+        kept until it is confirmed dead: clearing it early let
+        _queue_speech spawn a second worker sharing the queue, so two
+        sentences were synthesized and played at once.
         """
         state = self._speech_state()
         state["gen"] += 1
         if state["queue"] is not None:
             while not state["queue"].empty():
                 state["queue"].get_nowait()
-        self._terminate_speech_procs()
+        await self._terminate_speech_procs()
         worker = state["worker"]
-        state["worker"] = None
         if worker is not None and not worker.done():
             worker.cancel()
             try:
                 await asyncio.wait_for(asyncio.shield(worker), timeout=timeout)
             except (asyncio.CancelledError, asyncio.TimeoutError):
-                pass
+                if not worker.done():
+                    # Worker suppressed cancellation (e.g. in a retry
+                    # loop): kill its subprocesses and cancel once more.
+                    await self._terminate_speech_procs()
+                    worker.cancel()
+                    try:
+                        await asyncio.wait_for(asyncio.shield(worker), timeout=timeout)
+                    except (asyncio.CancelledError, asyncio.TimeoutError):
+                        pass
+        if worker is not None and worker.done() and state["worker"] is worker:
+            state["worker"] = None
         # Belt and braces: a subprocess spawned in the same tick as
         # the cancel must not survive the worker.
-        self._terminate_speech_procs()
+        await self._terminate_speech_procs()
 
     async def _drain_speech(self, timeout=30.0):
         """Wait until the speech queue is empty and nothing is playing."""
