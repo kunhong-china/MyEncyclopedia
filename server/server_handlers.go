@@ -84,8 +84,33 @@ promptLoop:
 		}
 
 		log.Printf("💬 [%s] Prompt: %s", clientAddr, msg.Content)
+		// Voice control for the pre-warm memory file; must run before
+		// the cache, so e.g. "remove NBA news" is not served cached news.
+		if answer, ok := scheduler.HandleMemoryPrompt(msg.Content); ok {
+			log.Printf("🧠 [%s] Pre-warm memory updated by voice: %s", clientAddr, msg.Content)
+			conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if err := conn.WriteJSON(Message{Type: "response_token", Content: answer}); err != nil {
+				s.unregisterClient(conn)
+				return
+			}
+			conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			_ = conn.WriteJSON(Message{Type: "response_done"})
+			continue
+		}
 		if answer, ok := s.handleToolPrompt(msg.Content); ok {
 			log.Printf("🧰 [%s] Answered by tool: %s", clientAddr, msg.Content)
+			conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if err := conn.WriteJSON(Message{Type: "response_token", Content: answer}); err != nil {
+				s.unregisterClient(conn)
+				return
+			}
+			conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			_ = conn.WriteJSON(Message{Type: "response_done"})
+			continue
+		}
+		// Morning pre-warm cache: instant, no live search or model call.
+		if answer, ok := scheduler.CachedNews(msg.Content); ok {
+			log.Printf("📰 [%s] Answered from pre-warmed cache: %s", clientAddr, msg.Content)
 			conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := conn.WriteJSON(Message{Type: "response_token", Content: answer}); err != nil {
 				s.unregisterClient(conn)

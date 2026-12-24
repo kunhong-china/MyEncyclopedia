@@ -153,17 +153,7 @@ func (s *Server) executeToolCall(ctx context.Context, call ToolCall) (string, bo
 		if err != nil {
 			return "", false
 		}
-		var b strings.Builder
-		for i, result := range results {
-			fmt.Fprintf(&b, "%d. %s - %s (%s)\n", i+1, result.Title, result.Snippet, result.URL)
-		}
-		if pages := s.fetchTopSources(ctx, results); len(pages) > 0 {
-			b.WriteString("\nSource pages:\n")
-			for i, page := range pages {
-				fmt.Fprintf(&b, "\n--- Source %d ---\n%s\n", i+1, page)
-			}
-		}
-		return b.String(), true
+		return s.formatSearchResults(ctx, results), true
 	}
 	return "", false
 }

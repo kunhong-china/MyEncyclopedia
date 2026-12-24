@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "prewarm_time": "05:30",
+  "location": "",
+  "topics": [
+    {
+      "id": "world",
+      "label": "world news",
+      "keywords": [
+        "world news",
+        "international news",
+        "global news",
+        "news from around the world",
+        "world"
+      ],
+      "search_query": "world news today"
+    },
+    {
+      "id": "china",
+      "label": "China news",
+      "keywords": [
+        "china news",
+        "chinese news",
+        "news from china",
+        "china",
+        "chinese"
+      ],
+      "search_query": "China news today"
+    },
+    {
+      "id": "australia",
+      "label": "Australia news",
+      "keywords": [
+        "australia news",
+        "australian news",
+        "news from australia",
+        "australia",
+        "australian"
+      ],
+      "search_query": "Australia news today"
+    },
+    {
+      "id": "nba",
+      "label": "NBA news",
+      "keywords": [
+        "nba",
+        "basketball"
+      ],
+      "search_query": "NBA news today"
+    },
+    {
+      "id": "tech",
+      "label": "technology news",
+      "keywords": [
+        "tech news",
+        "technology news",
+        "tech"
+      ],
+      "search_query": "technology news today"
+    },
+    {
+      "id": "science",
+      "label": "science news",
+      "keywords": [
+        "science news",
+        "science"
+      ],
+      "search_query": "science news today"
+    },
+    {
+      "id": "financial",
+      "label": "financial news",
+      "keywords": [
+        "financial news",
+        "stock market",
+        "share market",
+        "markets",
+        "finance"
+      ],
+      "search_query": "stock market financial news today"
+    },
+    {
+      "id": "local",
+      "label": "local news",
+      "keywords": [
+        "local news",
+        "news near me",
+        "local"
+      ],
+      "search_query": "local news today"
+    }
+  ]
+}

@@ -16,6 +16,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request, schedul
 		BriefingAt     string
 		BriefingCached bool
 		Briefing       string
+		Topics         []string
 	}
 	briefing := scheduler.GetCachedBriefing()
 	v := view{
@@ -24,11 +25,12 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request, schedul
 		ActiveClients:  s.clientCount(),
 		BriefingCached: briefing != "",
 		Briefing:       briefing,
+		Topics:         scheduler.CachedTopics(),
 	}
 	if at := scheduler.LastBriefingAt(); !at.IsZero() {
 		v.BriefingAt = at.Format(time.RFC3339)
 	} else {
-		v.BriefingAt = "never (next run at 06:00)"
+		v.BriefingAt = "never (next pre-warm at 05:30)"
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = dashboardTemplate.Execute(w, v)
@@ -43,6 +45,7 @@ var dashboardTemplate = template.Must(template.New("dashboard").Parse(`<!DOCTYPE
 <li>Active clients: {{.ActiveClients}}</li>
 <li>Last briefing: {{.BriefingAt}}</li>
 </ul>
+{{range .Topics}}<ul><li>{{.}}</li></ul>{{end}}
 {{if .BriefingCached}}<h2>Latest briefing</h2><p>{{.Briefing}}</p>
 {{else}}<p>No briefing cached yet.</p>{{end}}
 </body></html>`))

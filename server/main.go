@@ -78,7 +78,7 @@ func main() {
 	scheduler := NewScheduler()
 
 	// Start the background cron job
-	scheduler.StartDailyCron(server.ollamaClient)
+	scheduler.StartDailyCron(server)
 
 	log.Printf("🚀 Jarvis Compute Node starting on %s...", port)
 	log.Printf("📡 Ollama endpoint: %s (model: %s)", ollamaEndpoint, ollamaModel)
