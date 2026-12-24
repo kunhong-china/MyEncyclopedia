@@ -7,6 +7,7 @@ websockets) are imported lazily inside the methods that need them, so
 
 import asyncio
 import os
+import queue
 import signal
 import shutil
 import subprocess
@@ -61,6 +62,13 @@ class JarvisClient:
         self._closed = False
         self._active_reads = set()
         self._reads_lock = threading.Lock()
+        # Callback-fed mic chunks (80 ms each). No Python thread ever
+        # except the dedicated reader thread calls the blocking
+        # PyAudio read() -- see _audio_reader.
+        self._audio_queue = queue.Queue(maxsize=200)
+        self._audio_running = False
+        self._audio_stop = threading.Event()
+        self._audio_reader_thread = None
         self._init_models()
         self._init_audio()
 
@@ -90,14 +98,52 @@ class JarvisClient:
         infos = [self.p.get_device_info_by_index(i) for i in range(self.p.get_device_count())]
         index = select_input_device(infos)
         # Open paused: _session starts the stream only after the greeting
-        # handshake, otherwise the input buffer overflows while waiting
-        # for the server's first message (PyAudio error -9981).
+        # handshake, otherwise stale chunks pile up in _audio_queue
+        # while waiting for the server's first message.
+        # One dedicated thread is the only caller of the blocking
+        # stream.read(): a read blocked in libasound cannot be
+        # cancelled, so close() must join that thread before touching
+        # the stream (see close()). A PortAudio stream_callback was
+        # tried and rejected: this PyAudio build raises SystemError
+        # on Python 3.14 when a callback stream starts.
         self.stream = self.p.open(
             format=pyaudio.paInt16, channels=1, rate=16000,
             input=True, frames_per_buffer=1280, input_device_index=index,
             start=False,
         )
         print(f"Using audio input device: {infos[index]['name']}")
+        if getattr(self, "_audio_reader_thread", None) is None or not self._audio_reader_thread.is_alive():
+            self._audio_reader_thread = threading.Thread(
+                target=self._audio_reader, name="audio-reader", daemon=True)
+            self._audio_reader_thread.start()
+
+    def _audio_reader(self):
+        """Sole caller of stream.read(); pushes 80 ms chunks to _audio_queue.
+
+        Runs until _audio_stop is set. A read error clears
+        _audio_running so the async _read_chunk fails fast and the
+        session's recovery path restarts the stream; this thread
+        resumes reading once _start_audio sets the flag again.
+        """
+        while not self._audio_stop.is_set():
+            if not getattr(self, "_audio_running", False):
+                time.sleep(0.02)
+                continue
+            try:
+                data = self.stream.read(1280)
+            except Exception:
+                if self._audio_stop.is_set():
+                    break
+                self._audio_running = False
+                continue
+            try:
+                self._audio_queue.put_nowait(data)
+            except queue.Full:
+                try:
+                    self._audio_queue.get_nowait()  # drop oldest, keep freshest
+                    self._audio_queue.put_nowait(data)
+                except Exception:
+                    pass
 
     async def _run_local_tts(self, command, text, input_text=True):
         """Run a local TTS subprocess; return True on success.
@@ -385,7 +431,17 @@ class JarvisClient:
         if getattr(self, "stream", None) is None:
             return
         if not self.stream.is_active():
+            # Drop chunks captured while paused (greeting wait) so
+            # the first predictions use fresh audio.
+            aq = self.__dict__.get("_audio_queue")
+            if aq is not None:
+                while not aq.empty():
+                    try:
+                        aq.get_nowait()
+                    except Exception:
+                        break
             self.stream.start_stream()
+            self._audio_running = True
 
     def _restart_audio_stream(self):
         """Recover from overflow/closed stream errors (PyAudio -9981/-9988).
@@ -394,30 +450,42 @@ class JarvisClient:
         it again after the greeting handshake, so the buffer cannot
         overflow during that wait.
 
-        Stopping is unconditional: an is_active() check races a read
-        blocked in another thread, and stop_stream() on an already
-        stopped stream is harmless. Stopping also unblocks a pending
-        read(), which is what makes shutdown safe (see close()).
+        Safe on a callback stream: no Python thread is inside
+        read(), so stopping (and later closing, in close()) cannot
+        race libasound. Clearing _audio_running makes any pending
+        _read_chunk fail fast instead of waiting for a frame that
+        will never arrive.
         """
         if getattr(self, "stream", None) is None:
             return
+        self._audio_running = False
         try:
             self.stream.stop_stream()
         except Exception as exc:
             print(f"Could not stop audio stream: {exc}")
 
     def _read_chunk(self):
-        # Blocking PyAudio read; run off the event loop in the caller.
-        return self.stream.read(1280)  # 80 ms @ 16 kHz, as openwakeword expects
+        # Pop the next 80 ms chunk pushed by _audio_reader; run off
+        # the event loop in the caller. Polls in short timeouts so a
+        # stop (shutdown / stream restart) wakes us within ~100 ms
+        # instead of blocking forever inside a native read().
+        aq = self.__dict__.get("_audio_queue")
+        if aq is None:
+            raise IOError(-9988, "Input stream closed")
+        while True:
+            try:
+                return aq.get(timeout=0.1)
+            except queue.Empty:
+                if not getattr(self, "_audio_running", False):
+                    raise IOError(-9988, "Input stream closed")
 
     def _read_chunk_tracked(self):
         """_read_chunk, recording the calling thread in _active_reads.
 
-        asyncio.to_thread cannot cancel the underlying thread, so a
-        blocked read() would outlive a cancelled session task and
-        touch the stream while close() tears it down -- a native
-        PortAudio crash (core dump) on Ctrl-C. Tracking lets close()
-        wait for in-flight reads to finish after stopping the stream.
+        asyncio.to_thread cannot cancel the underlying thread, so
+        tracking lets close() wait for in-flight reads to finish
+        after stopping the stream. (Reads now poll a queue, so they
+        exit within ~100 ms of a stop; tracking is the guarantee.)
         """
         active = self.__dict__.setdefault("_active_reads", set())
         lock = self.__dict__.setdefault("_reads_lock", threading.Lock())
@@ -494,7 +562,7 @@ class JarvisClient:
 
         from vision import VisionCapture, vision_request_body
 
-        print("Vision: opening camera...")
+        print("Vision: opening camera...", flush=True)
         try:
             def _capture():
                 capture = VisionCapture()
@@ -512,6 +580,10 @@ class JarvisClient:
             return f"Vision is unavailable: {exc}"
         if not image:
             return "I could not access the webcam right now."
+        # Acknowledge immediately: the vision model takes ~15 s, and
+        # silence made users think the prompt had been missed.
+        print("Vision: snapshot taken...", flush=True)
+        self._queue_speech("Snapshot taken.")
         url = self.config.server_url.replace("ws://", "http://").replace("/ws", "/vision")
         payload = json.dumps(vision_request_body(image)).encode()
 
@@ -526,6 +598,8 @@ class JarvisClient:
             data = await asyncio.to_thread(_post)
         except Exception as exc:
             return f"Vision is unavailable: {exc}"
+        if data.get("error"):
+            return f"Vision is unavailable: {data['error']}"
         return data.get("description", "I could not see anything.")
 
     @staticmethod
@@ -868,20 +942,33 @@ class JarvisClient:
     def close(self):
         """Synchronous PyAudio teardown; idempotent.
 
-        Stops the stream and waits for in-flight reads before closing
-        it: closing a stream another thread is reading is what made
-        Ctrl-C segfault inside libportaudio (core dump).
+        Stops the stream and joins the dedicated reader thread before
+        closing it: closing a stream another thread is reading is
+        what made Ctrl-C segfault inside libasound (core dump).
+        If the reader never joins (read stuck in a native poll), do
+        not touch the stream at all -- exit the process instead of
+        tearing down native state under a live read.
         """
         if getattr(self, "_closed", False):
             return
         self._closed = True
+        stop = getattr(self, "_audio_stop", None)
+        if stop is not None:
+            stop.set()
         stream = getattr(self, "stream", None)
         if stream is not None:
+            self._audio_running = False
             try:
                 stream.stop_stream()
             except Exception:
                 pass
             self._wait_for_active_reads()
+            reader = getattr(self, "_audio_reader_thread", None)
+            if reader is not None and reader.is_alive():
+                reader.join(timeout=5.0)
+            if reader is not None and reader.is_alive():
+                print("Audio reader thread stuck in native read; exiting without stream teardown.")
+                os._exit(130)
             try:
                 stream.close()
             except Exception:

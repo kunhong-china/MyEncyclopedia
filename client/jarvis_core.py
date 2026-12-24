@@ -231,7 +231,8 @@ def transcribe_frames(transcriber, frames, sample_rate=16000, language="en"):
 VISION_PHRASES = (
     "what do you see", "look at this", "look at that", "have a look",
     "see this", "can you see", "what am i holding", "what's in front",
-    "what is in front", "show you",
+    "what is in front", "show you", "what is this", "what's this",
+    "take a photo", "take a picture", "snapshot", "look here",
 )
 
 def is_vision_prompt(text):

@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // Vision is plumbing, not a bundled model: when VISION_MODEL is unset
@@ -45,12 +47,15 @@ func (s *Server) handleVision(w http.ResponseWriter, r *http.Request) {
 	if req.Prompt == "" {
 		req.Prompt = "Describe what you can see."
 	}
+	started := time.Now()
 	description, err := s.describeImage(req)
 	if err != nil {
+		log.Printf("📷 Vision failed (model %s, %s): %v", s.visionModel, time.Since(started).Round(time.Second), err)
 		w.WriteHeader(http.StatusBadGateway)
 		_ = json.NewEncoder(w).Encode(visionResponse{Error: err.Error()})
 		return
 	}
+	log.Printf("📷 Vision ok (model %s, %s, %d chars)", s.visionModel, time.Since(started).Round(time.Second), len(description))
 	_ = json.NewEncoder(w).Encode(visionResponse{Description: description})
 }
 

@@ -5,6 +5,7 @@ microphone, network, or speech services.
 """
 
 import asyncio
+import time
 import json
 import unittest
 
@@ -726,40 +727,20 @@ class ShutdownTests(unittest.TestCase):
         asyncio.run(drive())
 
     def test_ctrl_c_unblocks_blocked_mic_read_without_close_race(self):
-        # Regression: cancelling a task awaiting a blocked PortAudio
-        # read() leaves the worker thread inside the native read, and
-        # close() then closed the stream under it (core dump).
-        # Shutdown must stop the stream first and wait for the read.
+        # Regression: a Python thread blocked in the native
+        # stream.read() could not be cancelled, and stop/close from
+        # another thread segfaulted inside libasound. Reads now poll
+        # a callback-fed queue, so stopping wakes them within ~100 ms
+        # and close() never races a native read.
+        import queue
         import threading
 
-        class BlockingStream:
-            def __init__(self):
-                self.stopped = threading.Event()
-                self.closed = False
-                self.read_after_close = False
-
-            def is_active(self):
-                return not self.stopped.is_set()
-
-            def start_stream(self):
-                pass
-
-            def stop_stream(self):
-                self.stopped.set()
-
-            def close(self):
-                self.closed = True
-
-            def read(self, _frames):
-                if self.closed:
-                    self.read_after_close = True
-                self.stopped.wait(timeout=5.0)  # like PortAudio: wakes on stop
-                raise IOError(-9988, "Input stream closed")
-
         client = self._bare_client()
-        client.stream = BlockingStream()
+        client.stream = FakeStream(active=True)
         client._active_reads = set()
         client._reads_lock = threading.Lock()
+        client._audio_queue = queue.Queue(maxsize=10)
+        client._audio_running = True
 
         async def blocked_read_session():
             try:
@@ -773,16 +754,82 @@ class ShutdownTests(unittest.TestCase):
 
         async def drive():
             listen = asyncio.create_task(client.listen_and_process())
-            await asyncio.sleep(0.2)  # read is now blocked in the worker
+            await asyncio.sleep(0.3)  # read is now polling the empty queue
             self.assertTrue(client._active_reads)
             client.request_shutdown()
             await asyncio.wait_for(listen, timeout=2.0)
-            client.close()  # must not touch the stream while read runs
+            client.close()
 
         asyncio.run(drive())
-        self.assertTrue(client.stream.closed)
-        self.assertFalse(client.stream.read_after_close)
+        self.assertGreaterEqual(client.stream.stops, 1)
         self.assertFalse(client._active_reads)
+
+    def test_audio_reader_feeds_queue_and_stop_fails_fast(self):
+        import queue
+        import threading
+
+        class DataStream:
+            def read(self, _frames):
+                return b"\x01\x02" * 1280
+
+        client = self._bare_client()
+        client.stream = DataStream()
+        client._audio_queue = queue.Queue(maxsize=10)
+        client._audio_running = True
+        client._audio_stop = threading.Event()
+        client._audio_reader_thread = threading.Thread(target=client._audio_reader, daemon=True)
+        client._audio_reader_thread.start()
+        self.assertEqual(client._read_chunk(), b"\x01\x02" * 1280)
+        client._audio_running = False
+        while not client._audio_queue.empty():  # reader keeps filling while running
+            try:
+                client._audio_queue.get_nowait()
+            except Exception:
+                break
+        time.sleep(0.15)  # let the reader notice _audio_running=False
+        with self.assertRaises(IOError):
+            client._read_chunk()  # ~100 ms poll, not a hang
+        client._audio_stop.set()
+        client._audio_reader_thread.join(timeout=2.0)
+        self.assertFalse(client._audio_reader_thread.is_alive())
+
+    def test_close_joins_blocked_reader_before_stream_close(self):
+        # Reader blocked in native read: stop_stream wakes it, close()
+        # joins the thread, and only then closes the stream.
+        import queue
+        import threading
+
+        class BlockingStream:
+            def __init__(self):
+                self.stopped = threading.Event()
+                self.closed_after_read_done = None
+
+            def is_active(self):
+                return not self.stopped.is_set()
+
+            def stop_stream(self):
+                self.stopped.set()
+
+            def close(self):
+                self.closed_after_read_done = not reader.is_alive()
+
+            def read(self, _frames):
+                self.stopped.wait(timeout=5.0)
+                raise IOError(-9988, "Input stream closed")
+
+        client = self._bare_client()
+        stream = BlockingStream()
+        client.stream = stream
+        client._audio_queue = queue.Queue(maxsize=10)
+        client._audio_running = True
+        client._audio_stop = threading.Event()
+        reader = threading.Thread(target=client._audio_reader, daemon=True)
+        client._audio_reader_thread = reader
+        reader.start()
+        time.sleep(0.2)  # reader is now blocked in read()
+        client.close()
+        self.assertFalse(reader.is_alive())
+        self.assertTrue(stream.closed_after_read_done)
 
     def test_shutdown_cancels_keepalive_and_speech_worker(self):
         client = self._bare_client()
