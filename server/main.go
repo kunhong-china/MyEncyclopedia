@@ -46,7 +46,9 @@ func NewServer(ollamaEndpoint, ollamaModel string) *Server {
 		httpClient:        &http.Client{Timeout: 10 * time.Second},
 		// Vision goes to the (thinking) local model, which answers
 		// far slower than the 10 s wiki fetches httpClient is for.
-		visionHTTPClient: &http.Client{Timeout: 120 * time.Second},
+		// The deep-think fallback (num_predict=32768) has taken
+		// ~4 min live, so the per-request timeout must exceed it.
+		visionHTTPClient: &http.Client{Timeout: 360 * time.Second},
 	}
 }
 

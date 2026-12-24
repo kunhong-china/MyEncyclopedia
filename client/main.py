@@ -748,10 +748,11 @@ class JarvisClient:
 
         def _post():
             req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
-            # The vision model thinks before answering (and the
-            # server retries once on an empty response), so allow
-            # for two full model passes.
-            with urllib.request.urlopen(req, timeout=300) as resp:
+            # The vision model thinks before answering; the server
+            # escalates to a deep-think pass (num_predict=32768,
+            # ~4 min live) when the fast pass hits its token cap,
+            # so allow for both passes.
+            with urllib.request.urlopen(req, timeout=420) as resp:
                 return json.loads(resp.read())
 
         # The POST blocks for ~15 s while the model looks at the

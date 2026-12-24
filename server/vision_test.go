@@ -60,7 +60,15 @@ func TestVisionForwardsToOllamaChat(t *testing.T) {
 
 func TestVisionRetriesEmptyResponse(t *testing.T) {
 	calls := 0
+	var numPredicts []int
 	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Options struct {
+				NumPredict int `json:"num_predict"`
+			} `json:"options"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		numPredicts = append(numPredicts, payload.Options.NumPredict)
 		calls++
 		content := ""
 		if calls > 1 {
@@ -89,6 +97,11 @@ func TestVisionRetriesEmptyResponse(t *testing.T) {
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	if out.Description != "A cat sitting by a window." || calls != 2 {
 		t.Fatalf("description=%q calls=%d, want description after 2 calls", out.Description, calls)
+	}
+	// An empty first pass means the model ran out of generation
+	// budget while thinking, so the retry must raise the cap.
+	if len(numPredicts) != 2 || numPredicts[0] != 16384 || numPredicts[1] != 32768 {
+		t.Fatalf("num_predict sequence = %v, want [16384 32768]", numPredicts)
 	}
 }
 

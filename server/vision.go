@@ -60,28 +60,33 @@ func (s *Server) handleVision(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) describeImage(req visionRequest) (string, error) {
-	// Thinking models occasionally return HTTP 200 with an empty
-	// content field (seen live: 78 s, then a clean 29 s answer for
-	// the same frame). Retry once before surfacing a 502.
+	// The vision model thinks before answering, and Ollama's
+	// default 8192-token generation cap is not enough for hard
+	// frames: it returns HTTP 200 with an empty content field and
+	// done_reason "length" after ~80 s of pure thinking (seen live
+	// on a phone-screen photo; a plain retry with the same cap
+	// fails identically). Escalate the cap instead of retrying
+	// unchanged: a fast pass first, then a deep-think fallback.
 	var lastErr error
-	for attempt := 1; attempt <= 2; attempt++ {
-		description, err := s.describeImageOnce(req)
+	for _, numPredict := range []int{16384, 32768} {
+		description, err := s.describeImageOnce(req, numPredict)
 		if err == nil {
 			return description, nil
 		}
 		lastErr = err
-		if attempt < 2 {
-			log.Printf("📷 Vision attempt %d failed (%v); retrying...", attempt, err)
-			time.Sleep(2 * time.Second)
-		}
+		log.Printf("📷 Vision attempt (num_predict=%d) failed (%v); escalating...", numPredict, err)
+		time.Sleep(2 * time.Second)
 	}
 	return "", lastErr
 }
 
-func (s *Server) describeImageOnce(req visionRequest) (string, error) {
+func (s *Server) describeImageOnce(req visionRequest, numPredict int) (string, error) {
 	payload, _ := json.Marshal(map[string]any{
 		"model":  s.visionModel,
 		"stream": false,
+		"options": map[string]any{
+			"num_predict": numPredict,
+		},
 		"messages": []map[string]any{{
 			"role":    "user",
 			"content": req.Prompt,
@@ -100,11 +105,15 @@ func (s *Server) describeImageOnce(req visionRequest) (string, error) {
 		Message struct {
 			Content string `json:"content"`
 		} `json:"message"`
-		Error string `json:"error"`
+		Error      string `json:"error"`
+		DoneReason string `json:"done_reason"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil || decoded.Message.Content == "" {
 		if decoded.Error != "" {
 			return "", fmt.Errorf("vision model error: %s", decoded.Error)
+		}
+		if decoded.DoneReason == "length" {
+			return "", fmt.Errorf("vision model hit the %d-token generation cap while thinking", numPredict)
 		}
 		return "", fmt.Errorf("vision model returned an empty response")
 	}
