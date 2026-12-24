@@ -1,10 +1,10 @@
 """ASCII-art status UI for the Jarvis terminal client.
 
-Draws a small state-dependent mascot on a TTY, redrawn in place with
-cursor-up escapes, and falls back to a single ``[state] detail`` line
-per state change when stdout is piped or redirected. Verbose
-diagnostics go to a log file via :meth:`StatusUI.log` so the terminal
-stays readable. Pure stdlib: no audio or model dependencies.
+Draws a boxed robot mascot on a TTY, redrawn in place with cursor-up
+escapes, and falls back to a single ``[state] detail`` line per state
+change when stdout is piped or redirected. Verbose diagnostics go to
+a log file via :meth:`StatusUI.log` so the terminal stays readable.
+Pure stdlib: no audio or model dependencies.
 """
 
 import os
@@ -13,42 +13,109 @@ import threading
 import time
 from datetime import datetime
 
-# Each state has two three-line art frames; render_status() appends a
-# fourth ``[state] label`` line. Pure ASCII only.
+# Each state has two five-row art frames of a robot mascot with
+# state-specific accessories; render_status() frames them in a box
+# and appends a ``[state] label`` line below. Pure ASCII only.
 _ART = {
     "idle": (
-        ("    .--.", "   ( -_- ) z", "    '--'"),
-        ("    .--.", "   ( -_- )  z", "    '--'"),
+        ("      _",
+         "     .---.  z",
+         "    ( - - )   z",
+         "     \\ ___ /",
+         "      '-.-'"),
+        ("      _",
+         "     .---.   z",
+         "    ( - - )    z",
+         "     \\ ___ /",
+         "      '-.-'"),
     ),
     "listening": (
-        ("    |  ~", "   ( o ) ~", "    '--'"),
-        ("     ~  |", "   ~ ( o )", "    '--'"),
+        ("      _",
+         "     /|\\",
+         "   ~ ( o o ) ~",
+         "     \\ ___ /",
+         "      '-.-'"),
+        ("      _",
+         "     /|\\",
+         " ~ ~ ( o o ) ~ ~",
+         "     \\ ___ /",
+         "      '-.-'"),
     ),
     "recording": (
-        ("    __", "   |  | ##", "    ||  #"),
-        ("    __", "   |  | #", "    ||  ##"),
+        ("      _",
+         "     .---.   ##",
+         "    ( o o )   #",
+         "     \\ ___ /  ##",
+         "      '-.-'   ||"),
+        ("      _",
+         "     .---.   #",
+         "    ( o o )   ##",
+         "     \\ ___ /   #",
+         "      '-.-'   ||"),
     ),
     "thinking": (
-        ("     . .", "   ( ... )", "    ' '  o"),
-        ("      .  .", "   ( ..  )", "    ' '  o"),
+        ("      .  .",
+         "   .---.   ",
+         "  ( ^ ^ )  o",
+         "   \\ ___ /",
+         "    '-.-'"),
+        ("       .   .",
+         "     .---.  ",
+         "    ( ^ ^ )   o",
+         "     \\ ___ /",
+         "      '-.-'"),
     ),
     "searching": (
-        ("   .--.", "  (    )", "   '--' \\"),
-        ("    .--.", "   (    )", "    '--' \\"),
+        ("      _",
+         "     .---.    .--.",
+         "    ( o o )  (    )",
+         "     \\ ___ /   '--' \\",
+         "      '-.-'"),
+        ("      _",
+         "     .---.     .--.",
+         "    ( o o )   (    )",
+         "     \\ ___ /    '--' \\",
+         "      '-.-'"),
     ),
     "snapshot": (
-        ("   .-------.", "  /  [   ]  \\", "   '-------'"),
-        ("   .-------. *", "  /  [   ]  \\", "   '-------'"),
+        ("      .-------.",
+         "     /  .---.  \\",
+         "     |  | o |  |",
+         "     |  |___|  |",
+         "      '-------'"),
+        ("      .-------. *",
+         "     /  .---.  \\",
+         "     |  | o |  |",
+         "     |  |___|  |",
+         "      '-------'"),
     ),
     "speaking": (
-        ("    .--.", "   ( o o ) )", "    '--'  ))"),
-        ("    .--.", "   ( o o )  )", "    '--' ))"),
+        ("      _",
+         "     .---.  )",
+         "    ( o o )   ))",
+         "     \\  O  /",
+         "      '-.-'"),
+        ("      _",
+         "     .---.   )",
+         "    ( o o )  ))",
+         "     \\  O  /",
+         "      '-.-'"),
     ),
     "reconnecting": (
-        ("    .----.", "   /  o  \\>", "    '----'"),
-        ("    .----.", "   <\\  o  /", "    '----'"),
+        ("      _",
+         "     .---.  #",
+         "    ( o o )  ##",
+         "     \\ ___ / ###",
+         "      '-.-'"),
+        ("      _   #",
+         "     .---.  ##",
+         "    ( o o )  ###",
+         "     \\ ___ /  ####",
+         "      '-.-'"),
     ),
 }
+
+_INTERIOR_WIDTH = 30
 
 _DEFAULT_LABELS = {
     "idle": "Idle",
@@ -70,12 +137,18 @@ def _normalize(state):
 
 
 def render_status(state, frame=0, detail=""):
-    """Render one status block: three art lines plus a label line."""
+    """Render one status block: a boxed mascot plus a label line."""
     state = _normalize(state)
     frames = _ART[state]
     art = frames[int(frame) % len(frames)]
     label = str(detail or "").strip() or _DEFAULT_LABELS[state]
-    return "\n".join((*art, f"[{state}] {label}"))
+    border = "+" + "-" * (_INTERIOR_WIDTH + 2) + "+"
+    rows = [border]
+    for row in art:
+        rows.append(f"| {row:<{_INTERIOR_WIDTH}} |")
+    rows.append(border)
+    rows.append(f"[{state}] {label}")
+    return "\n".join(rows)
 
 
 class StatusUI:
@@ -128,8 +201,12 @@ class StatusUI:
             lines = block.split("\n")
             out = []
             if self._lines:
-                out.append(f"\x1b[{self._lines}A")
+                # Cursor rests on the block's last line: move up one
+                # fewer than the height to land on its first line.
+                out.append(f"\x1b[{self._lines - 1}A")
             for index, line in enumerate(lines):
+                if index == len(lines) - 1:
+                    line = f"\x1b[1m{line}\x1b[0m"  # bold label line
                 out.append(f"\r{line}\x1b[K")
                 if index < len(lines) - 1:
                     out.append("\n")
@@ -138,18 +215,19 @@ class StatusUI:
             self._lines = len(lines)
 
     def clear(self):
-        """Erase the drawn TTY block and reset the cursor above it."""
+        """Erase the drawn TTY block and leave the cursor on its
+        first line, ready for the next print."""
         with self._lock:
             if not self._is_tty or not self._lines:
                 self._state = None
                 self._detail = ""
                 return
-            parts = [f"\x1b[{self._lines}A"]
+            parts = [f"\x1b[{self._lines - 1}A"]
             for index in range(self._lines):
                 parts.append("\r\x1b[K")
                 if index < self._lines - 1:
                     parts.append("\n")
-            parts.append(f"\x1b[{self._lines}A")
+            parts.append(f"\x1b[{self._lines - 1}A")
             self._stream.write("".join(parts))
             self._stream.flush()
             self._lines = 0

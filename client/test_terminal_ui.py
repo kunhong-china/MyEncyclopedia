@@ -17,9 +17,9 @@ class RenderStatusTests(unittest.TestCase):
         for state in STATES:
             block = render_status(state, frame=0)
             lines = block.split("\n")
-            self.assertEqual(len(lines), 4, state)
+            self.assertEqual(len(lines), 8, state)  # box + label
             self.assertIn(f"[{state}]", lines[-1])
-            art = tuple(lines[:3])
+            art = tuple(lines[:-1])  # whole box, excluding the label
             self.assertNotIn(art, seen, f"{state} art duplicates another state")
             seen.add(art)
 
@@ -75,12 +75,25 @@ class StatusUITests(unittest.TestCase):
             ui = self._make_ui(stream, os.path.join(tmp, "jarvis.log"))
             ui.show("listening")
             first = stream.getvalue()
-            self.assertNotIn("\x1b[4A", first)  # first draw: no cursor-up
-            self.assertEqual(first.count("\n"), 3)
+            self.assertNotIn("\x1b[7A", first)  # first draw: no cursor-up
+            self.assertEqual(first.count("\n"), 7)
             ui.show("thinking")  # state change -> redraw in place
             second = stream.getvalue()
-            self.assertIn("\x1b[4A", second)  # cursor up over 4-line block
-            self.assertEqual(second.count("\n"), 6)
+            self.assertIn("\x1b[7A", second)  # cursor up over 8-line block
+            self.assertEqual(second.count("\n"), 14)
+
+    def test_tty_show_after_clear_draws_fresh_below(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stream = FakeTTY()
+            ui = self._make_ui(stream, os.path.join(tmp, "jarvis.log"))
+            ui.show("listening")
+            ui.clear()
+            stream.seek(0)
+            stream.truncate(0)
+            ui.show("listening")  # same state, but block was erased
+            redrawn = stream.getvalue()
+            self.assertNotIn("\x1b[7A", redrawn)
+            self.assertEqual(redrawn.count("\n"), 7)
 
     def test_tty_clear_erases_block(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -91,7 +104,7 @@ class StatusUITests(unittest.TestCase):
             stream.truncate(0)
             ui.clear()
             erased = stream.getvalue()
-            self.assertIn("\x1b[4A", erased)
+            self.assertIn("\x1b[7A", erased)
             self.assertIn("\x1b[K", erased)
 
     def test_log_writes_timestamped_lines(self):

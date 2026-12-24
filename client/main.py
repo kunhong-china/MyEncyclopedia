@@ -99,6 +99,17 @@ class JarvisClient:
         if ui is not None:
             ui.show(state, detail)
 
+    def _clear(self):
+        """Erase the status art before printing conversation text.
+
+        Prints move the cursor below the block, so a later redraw
+        would otherwise clobber the text. No-op on bare test
+        clients.
+        """
+        ui = self.__dict__.get("_ui")
+        if ui is not None:
+            ui.clear()
+
     def _init_models(self):
         import openwakeword
         from faster_whisper import WhisperModel
@@ -682,6 +693,7 @@ class JarvisClient:
         # The WebSocket path prints "Server: ..." as tokens stream in;
         # vision has no streaming, so print the full answer here --
         # otherwise the reply only ever exists as TTS audio.
+        self._clear()
         print(f"Vision: {render_terminal_latex(description)}", flush=True)
         return description
 
@@ -762,6 +774,7 @@ class JarvisClient:
                         self._log(f"Follow-up recording failed: {exc}; continuing to wait...")
                         continue
                     if not follow_up:
+                        self._clear()
                         print("No speech detected, continuing to wait...")
                         continue
                     print(f"You: {follow_up}")
@@ -797,7 +810,8 @@ class JarvisClient:
                     if first_token:
                         stop_event.set()
                         self._show("speaking")
-                        print("\nServer: ", end="", flush=True)
+                        self._clear()
+                        print("Server: ", end="", flush=True)
                     print(data.get("content", ""), end="", flush=True)
                     first_token = False
                     for sentence in buffer.feed(data.get("content", "")):
@@ -839,11 +853,13 @@ class JarvisClient:
                 await self._drain_speech()
                 return
             if self.config.vision_enabled and is_vision_prompt(follow_up):
+                self._clear()
                 print(f"You: {follow_up}")
                 self._queue_speech(await self._ask_vision(follow_up))
                 await self._drain_speech()
                 return
             current = combine_prompts(current, follow_up)
+            self._clear()
             print(f"Interrupted; combined prompt: {current}")
             await websocket.send(encode_prompt(current))
 
@@ -875,6 +891,7 @@ class JarvisClient:
             try:
                 data = parse_message(await asyncio.wait_for(websocket.recv(), timeout=2.0))
                 if data and data.get("type") in ("response_token", "system_info"):
+                    self._clear()
                     print(f"Server: {data.get('content', '')}")
                     self._queue_speech(data.get("content", ""))
             except asyncio.TimeoutError:
@@ -932,11 +949,14 @@ class JarvisClient:
                     prompt = await self._record_prompt()
                     detector.reset()
                     if not prompt:
+                        self._clear()
                         print("No speech detected, listening again...")
                         continue
                     if is_ack_echo(prompt):
+                        self._clear()
                         print("Ignoring snapshot acknowledgement echo.")
                         continue
+                    self._clear()
                     print(f"You: {prompt}")
                     if self.config.vision_enabled and is_vision_prompt(prompt):
                         self._queue_speech(await self._ask_vision(prompt))
@@ -1056,7 +1076,8 @@ class JarvisClient:
                 await asyncio.wait_for(self._shutdown.wait(), timeout=self.config.reconnect_delay)
             except asyncio.TimeoutError:
                 pass
-        print("\nDone.")
+        self._clear()
+        print("Done.")
 
     def close(self):
         """Synchronous PyAudio teardown; idempotent.
