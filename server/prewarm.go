@@ -94,7 +94,7 @@ func (s *Server) topicPrompt(ctx context.Context, topic NewsTopic, date string) 
 	if !s.webSearchEnabled {
 		return "", false
 	}
-	if calls, err := s.ollamaClient.ChatWithTools(ctx, topicTaskPrompt(topic, date)); err == nil && len(calls) > 0 {
+	if calls, err := s.ollamaClient.ChatWithTools(ctx, topicTaskPrompt(topic, date), nil); err == nil && len(calls) > 0 {
 		var results []string
 		searched := false
 		for _, call := range calls {

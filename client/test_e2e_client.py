@@ -515,6 +515,41 @@ class AudioLifecycleTests(unittest.TestCase):
         self._client_with_stream(stream)._restart_audio_stream()
         self.assertEqual((stream.stops, stream.starts, stream.active), (1, 0, False))
 
+    def test_restart_waits_for_in_flight_read(self):
+        # Regression: stopping the stream while the reader thread is
+        # inside the blocking native read() segfaulted inside
+        # libasound (coredump). The stop must wait for the read to
+        # return first.
+        import queue
+        import threading
+
+        order = []
+
+        class SlowStream(FakeStream):
+            def read(self, _frames):
+                time.sleep(0.3)
+                order.append("read")
+                return b"\x00\x00" * 1280
+
+            def stop_stream(self):
+                order.append("stop")
+                super().stop_stream()
+
+        client = self._client_with_stream(SlowStream(active=True))
+        client._audio_queue = queue.Queue(maxsize=10)
+        client._audio_running = True
+        client._audio_stop = threading.Event()
+        reader = threading.Thread(target=client._audio_reader, daemon=True)
+        client._audio_reader_thread = reader
+        reader.start()
+        time.sleep(0.1)  # reader is now inside read()
+        client._restart_audio_stream()
+        self.assertEqual(order, ["read", "stop"])
+        self.assertFalse(client._audio_running)
+        client._audio_stop.set()
+        reader.join(timeout=2.0)
+        self.assertFalse(reader.is_alive())
+
 
 class InterruptTests(unittest.TestCase):
     def test_wake_word_interrupts_and_combines_prompts(self):
@@ -881,27 +916,30 @@ class ShutdownTests(unittest.TestCase):
             client._read_chunk()  # ~100 ms poll, not a hang
 
     def test_close_joins_blocked_reader_before_stream_close(self):
-        # Reader blocked in native read: stop_stream wakes it, close()
-        # joins the thread, and only then closes the stream.
+        # Reader in a native read: close() joins the thread first and
+        # only then stops/closes the stream. (Stopping first races
+        # the live read and segfaults inside libasound.)
         import queue
         import threading
 
         class BlockingStream:
             def __init__(self):
-                self.stopped = threading.Event()
-                self.closed_after_read_done = None
+                self.order = []
+                self.read_done = threading.Event()
 
             def is_active(self):
-                return not self.stopped.is_set()
+                return True
 
             def stop_stream(self):
-                self.stopped.set()
+                self.order.append("stop")
 
             def close(self):
-                self.closed_after_read_done = not reader.is_alive()
+                self.order.append("close")
 
             def read(self, _frames):
-                self.stopped.wait(timeout=5.0)
+                time.sleep(0.3)  # one buffer period of native read
+                self.read_done.set()
+                self.order.append("read")
                 raise IOError(-9988, "Input stream closed")
 
         client = self._bare_client()
@@ -913,10 +951,10 @@ class ShutdownTests(unittest.TestCase):
         reader = threading.Thread(target=client._audio_reader, daemon=True)
         client._audio_reader_thread = reader
         reader.start()
-        time.sleep(0.2)  # reader is now blocked in read()
+        time.sleep(0.1)  # reader is now inside read()
         client.close()
         self.assertFalse(reader.is_alive())
-        self.assertTrue(stream.closed_after_read_done)
+        self.assertEqual(stream.order, ["read", "stop", "close"])
 
     def test_single_instance_lock_excludes_second_client(self):
         import os

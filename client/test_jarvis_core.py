@@ -317,6 +317,23 @@ class VisionPromptTests(unittest.TestCase):
                        "see you in the morning", "what is the weather?", ""]:
             self.assertFalse(core.is_shutdown_prompt(prompt), prompt)
 
+    def test_math_display_buffer_holds_incomplete_segment(self):
+        display = core.MathDisplayBuffer()
+        self.assertEqual(display.feed("The answer is $x^"), "The answer is ")
+        self.assertEqual(display.feed("2$ and $\\frac{1}{"), "x² and ")
+        self.assertEqual(display.feed("2}$ done"), "½ done")
+        self.assertEqual(display.flush(), "")
+
+    def test_math_display_buffer_flushes_unmatched_dollar(self):
+        display = core.MathDisplayBuffer()
+        self.assertEqual(display.feed("costs $5 "), "costs ")
+        self.assertEqual(display.flush(), "$5 ")
+
+    def test_math_display_buffer_display_math(self):
+        display = core.MathDisplayBuffer()
+        self.assertEqual(display.feed("$$x^2$$"), "x²")
+        self.assertEqual(display.flush(), "")
+
 
 class LanguageTests(unittest.TestCase):
     def test_normalize_language(self):

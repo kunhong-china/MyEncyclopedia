@@ -27,7 +27,6 @@ from jarvis_core import (
     parse_message,
     clean_spoken_text,
     has_cjk,
-    render_terminal_latex,
     split_by_script,
     combine_prompts,
     normalize_language,
@@ -44,6 +43,7 @@ from jarvis_core import (
     WakeWordDetector,
     espeak_command,
     resolve_piper_voice,
+    MathDisplayBuffer,
     tts_engine_order,
     transcribe_frames,
     EnergyVAD,
@@ -110,8 +110,17 @@ class JarvisClient:
         self._audio_running = False
         self._audio_stop = threading.Event()
         self._audio_reader_thread = None
+        # Serializes native stream access: the reader thread's
+        # blocking read() and every start/stop/close() from other
+        # threads. Stopping a stream another thread is reading
+        # segfaults inside libasound (see close()).
+        self._stream_lock = threading.Lock()
         self._init_models()
         self._init_audio()
+
+    def _get_stream_lock(self):
+        """The native-stream lock; created lazily for bare test clients."""
+        return self.__dict__.setdefault("_stream_lock", threading.Lock())
 
     def _log(self, message):
         """Write a diagnostic to the log file (never to the terminal).
@@ -205,13 +214,21 @@ class JarvisClient:
             if not getattr(self, "_audio_running", False):
                 time.sleep(0.02)
                 continue
-            try:
-                data = self.stream.read(1280)
-            except Exception:
-                if self._audio_stop.is_set():
-                    break
-                self._audio_running = False
-                continue
+            # Hold the stream lock for the whole blocking read so a
+            # start/stop/close from another thread can never race
+            # the native poll: on this ALSA backend that race
+            # segfaults inside snd_pcm_poll_descriptors_revents.
+            # A buffer is only 80 ms, so stoppers wait briefly.
+            with self._get_stream_lock():
+                if self._audio_stop.is_set() or not getattr(self, "_audio_running", False):
+                    continue
+                try:
+                    data = self.stream.read(1280)
+                except Exception:
+                    if self._audio_stop.is_set():
+                        break
+                    self._audio_running = False
+                    continue
             try:
                 self._audio_queue.put_nowait(data)
             except queue.Full:
@@ -535,6 +552,12 @@ class JarvisClient:
             return
         if getattr(self, "stream", None) is None:
             return
+        # Same lock as the reader thread's read(): starting under a
+        # live read can race the native poll just like stopping.
+        if not self._get_stream_lock().acquire(timeout=2.0):
+            self._log("Audio stream busy; deferring start")
+            self._audio_running = False
+            return
         try:
             if not self.stream.is_active():
                 # Drop chunks captured while paused (greeting wait) so
@@ -556,6 +579,8 @@ class JarvisClient:
             # recovery loop retries on the next chunk.
             self._log(f"Could not start audio stream: {exc}")
             self._audio_running = False
+        finally:
+            self._get_stream_lock().release()
 
     def _restart_audio_stream(self):
         """Recover from overflow/closed stream errors (PyAudio -9981/-9988).
@@ -564,19 +589,26 @@ class JarvisClient:
         it again after the greeting handshake, so the buffer cannot
         overflow during that wait.
 
-        Safe on a callback stream: no Python thread is inside
-        read(), so stopping (and later closing, in close()) cannot
-        race libasound. Clearing _audio_running makes any pending
-        _read_chunk fail fast instead of waiting for a frame that
-        will never arrive.
+        Clearing _audio_running first makes any pending _read_chunk
+        fail fast instead of waiting for a frame that will never
+        arrive. The stop itself waits on the stream lock, so it
+        never runs while the reader thread is inside the blocking
+        native read() -- stopping under a live read segfaults in
+        libasound. If a read is wedged, leave the stop to close(),
+        which exits the process rather than racing it.
         """
         if getattr(self, "stream", None) is None:
             return
         self._audio_running = False
+        if not self._get_stream_lock().acquire(timeout=2.0):
+            self._log("Audio read in flight; leaving stream stop to close()")
+            return
         try:
             self.stream.stop_stream()
         except Exception as exc:
             self._log(f"Could not stop audio stream: {exc}")
+        finally:
+            self._get_stream_lock().release()
 
     def _read_chunk(self):
         # Pop the next 80 ms chunk pushed by _audio_reader; run off
@@ -722,18 +754,38 @@ class JarvisClient:
             with urllib.request.urlopen(req, timeout=300) as resp:
                 return json.loads(resp.read())
 
+        # The POST blocks for ~15 s while the model looks at the
+        # frame; animate the thinking bubble alongside it instead
+        # of leaving the snapshot art frozen on screen.
+        stop_event = asyncio.Event()
+        animation = asyncio.create_task(self._thinking_animation(stop_event, ["Thinking"]))
+
+        async def _stop_animation():
+            stop_event.set()
+            animation.cancel()
+            try:
+                await animation
+            except asyncio.CancelledError:
+                pass
+
         try:
             data = await asyncio.to_thread(_post)
         except Exception as exc:
+            await _stop_animation()
             return f"Vision is unavailable: {exc}"
+        await _stop_animation()
         if data.get("error"):
             return f"Vision is unavailable: {data['error']}"
         description = data.get("description", "I could not see anything.")
         # The WebSocket path prints "Server: ..." as tokens stream in;
         # vision has no streaming, so print the full answer here --
         # otherwise the reply only ever exists as TTS audio.
+        # print_rich_text renders $...$ math as inline images on
+        # graphics-capable terminals (Ghostty), Unicode otherwise.
+        from latex_render import print_rich_text
+
         self._invalidate()
-        print(f"\nVision: {render_terminal_latex(description)}", flush=True)
+        print_rich_text(f"\nVision: {description}")
         return description
 
     async def _thinking_animation(self, stop_event, status):
@@ -779,6 +831,7 @@ class JarvisClient:
         old stream), else "" on completion or timeout.
         """
         buffer = SentenceBuffer()
+        display = MathDisplayBuffer()
         stop_event = asyncio.Event()
         status = ["Thinking"]
         animation = asyncio.create_task(self._thinking_animation(stop_event, status))
@@ -857,7 +910,7 @@ class JarvisClient:
                             pass
                         self._invalidate()
                         print("\nServer: ", end="", flush=True)
-                    print(data.get("content", ""), end="", flush=True)
+                    print(display.feed(data.get("content", "")), end="", flush=True)
                     first_token = False
                     for sentence in buffer.feed(data.get("content", "")):
                         self._queue_speech(sentence)
@@ -871,6 +924,7 @@ class JarvisClient:
         # Flush the tail only on a completed response; an interrupted
         # partial answer is discarded in favour of the combined prompt.
         if not interrupted:
+            print(display.flush(), end="", flush=True)
             tail = buffer.flush()
             if tail:
                 self._queue_speech(tail)
@@ -1030,10 +1084,10 @@ class JarvisClient:
 
         Called from loop.add_signal_handler, so it must not do async
         work itself. It sets the flag the loop is waiting on and
-        stops the audio stream synchronously: a mic read blocked in
-        a to_thread worker cannot be cancelled, so stopping the
-        stream is what actually wakes it (and prevents the recovery
-        paths from restarting it).
+        stops the audio stream synchronously (waiting briefly on
+        the stream lock, so it never races the reader thread's
+        blocking read): this prevents the recovery paths from
+        restarting it during teardown.
         """
         if getattr(self, "_shutdown_requested", False):
             # Second Ctrl-C while shutting down: do not hang forever
@@ -1137,12 +1191,14 @@ class JarvisClient:
     def close(self):
         """Synchronous PyAudio teardown; idempotent.
 
-        Stops the stream and joins the dedicated reader thread before
-        closing it: closing a stream another thread is reading is
+        Joins the dedicated reader thread BEFORE touching the stream:
+        stopping or closing a stream another thread is reading is
         what made Ctrl-C segfault inside libasound (core dump).
-        If the reader never joins (read stuck in a native poll), do
-        not touch the stream at all -- exit the process instead of
-        tearing down native state under a live read.
+        The reader exits on its own once _audio_stop is set and its
+        current 80 ms read returns. If it never joins (read stuck
+        in a native poll), do not touch the stream at all -- exit
+        the process instead of tearing down native state under a
+        live read.
         """
         if getattr(self, "_closed", False):
             return
@@ -1153,10 +1209,6 @@ class JarvisClient:
         stream = getattr(self, "stream", None)
         if stream is not None:
             self._audio_running = False
-            try:
-                stream.stop_stream()
-            except Exception:
-                pass
             self._wait_for_active_reads()
             reader = getattr(self, "_audio_reader_thread", None)
             if reader is not None and reader.is_alive():
@@ -1164,10 +1216,15 @@ class JarvisClient:
             if reader is not None and reader.is_alive():
                 print("Audio reader thread stuck in native read; exiting without stream teardown.")
                 os._exit(130)
-            try:
-                stream.close()
-            except Exception:
-                pass
+            with self._get_stream_lock():
+                try:
+                    stream.stop_stream()
+                except Exception:
+                    pass
+                try:
+                    stream.close()
+                except Exception:
+                    pass
         try:
             self.p.terminate()
         except Exception:

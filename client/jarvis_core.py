@@ -480,6 +480,54 @@ def render_terminal_latex(text):
                   lambda m: _latex_to_unicode(m.group(1) or m.group(2)), text)
 
 
+class MathDisplayBuffer:
+    """Streaming-safe math display for token-by-token printing.
+
+    Holds back an incomplete trailing $...$ segment and converts
+    completed ones to Unicode, so a "$" split across websocket
+    chunks never leaks raw LaTeX onto the terminal. Inline images
+    are not used here (the cursor moves with every token); the
+    vision path renders full answers with latex_render instead.
+    """
+
+    def __init__(self):
+        self._pending = ""
+
+    @staticmethod
+    def _find_math(text):
+        """(start, end, width) of the first math span, or (-1, -1, 0)."""
+        if "$$" in text:
+            start = text.find("$$")
+            return start, text.find("$$", start + 2), 2
+        start = text.find("$")
+        if start >= 0:
+            return start, text.find("$", start + 1), 1
+        return -1, -1, 0
+
+    def feed(self, chunk):
+        self._pending += chunk or ""
+        out = []
+        while True:
+            start, end, width = self._find_math(self._pending)
+            if start < 0:
+                out.append(self._pending)
+                self._pending = ""
+                break
+            if end < 0:
+                out.append(self._pending[:start])
+                self._pending = self._pending[start:]
+                break
+            out.append(self._pending[:start])
+            out.append(render_terminal_latex(self._pending[start:end + width]))
+            self._pending = self._pending[end + width:]
+        return "".join(out)
+
+    def flush(self):
+        """Return any held-back remainder verbatim (unmatched $)."""
+        rest, self._pending = self._pending, ""
+        return rest
+
+
 # Local engines first: piper is neural and offline; espeak-ng is a
 # tiny system fallback; edge-tts is the online service (can 503).
 _LOCAL_FIRST = ("piper", "espeak", "edge")

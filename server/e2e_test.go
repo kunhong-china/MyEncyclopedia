@@ -205,3 +205,52 @@ func TestCancelInterruptsSlowToolDecision(t *testing.T) {
 		t.Fatalf("after math = %+v, want response_done", msg)
 	}
 }
+
+func TestEndToEndSecondPromptCarriesHistory(t *testing.T) {
+	var recorded string
+	ollama := chatMock(t, `{"message":{"role":"assistant","content":""},"done":true}`, &recorded)
+	defer ollama.Close()
+
+	server := NewServer(ollama.URL, "test-model")
+	app := httptest.NewServer(newRouter(server, NewScheduler()))
+	defer app.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(app.URL, "http")+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	readUntilDone := func() string {
+		var spoken string
+		for {
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			var msg Message
+			if err := conn.ReadJSON(&msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg.Type == "response_done" {
+				return spoken
+			}
+			if msg.Type == "response_token" {
+				spoken += msg.Content
+			}
+		}
+	}
+
+	if err := conn.WriteJSON(Message{Type: "prompt", Content: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readUntilDone(); got != "It is sunny." {
+		t.Fatalf("first answer = %q", got)
+	}
+	if err := conn.WriteJSON(Message{Type: "prompt", Content: "how are you?"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = readUntilDone()
+	for _, want := range []string{"Previous conversation:", "User: hello", "Assistant: It is sunny."} {
+		if !strings.Contains(recorded, want) {
+			t.Errorf("second generate prompt missing %q:\n%s", want, recorded)
+		}
+	}
+}

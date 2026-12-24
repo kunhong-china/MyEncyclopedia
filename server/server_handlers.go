@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -28,6 +29,10 @@ func (s *Server) handleWebSocketWithBriefing(w http.ResponseWriter, r *http.Requ
 	s.mu.Unlock()
 
 	log.Printf("📊 Active clients: %d", clientCount)
+
+	// Per-connection conversation memory (see history.go); turns
+	// older than 30 minutes are retired.
+	history := &conversationHistory{}
 
 	// Set read/write deadlines to prevent hung connections
 	conn.SetReadDeadline(time.Now().Add(5 * time.Minute))
@@ -99,6 +104,7 @@ promptLoop:
 		}
 		if answer, ok := s.handleToolPrompt(msg.Content); ok {
 			log.Printf("🧰 [%s] Answered by tool: %s", clientAddr, msg.Content)
+			history.add(time.Now(), msg.Content, answer)
 			conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := conn.WriteJSON(Message{Type: "response_token", Content: answer}); err != nil {
 				s.unregisterClient(conn)
@@ -111,6 +117,7 @@ promptLoop:
 		// Morning pre-warm cache: instant, no live search or model call.
 		if answer, ok := scheduler.CachedNews(msg.Content); ok {
 			log.Printf("📰 [%s] Answered from pre-warmed cache: %s", clientAddr, msg.Content)
+			history.add(time.Now(), msg.Content, answer)
 			conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := conn.WriteJSON(Message{Type: "response_token", Content: answer}); err != nil {
 				s.unregisterClient(conn)
@@ -142,7 +149,7 @@ promptLoop:
 					return false
 				}
 			}
-			if calls, err := s.ollamaClient.ChatWithTools(agentCtx, msg.Content); err == nil && len(calls) > 0 {
+			if calls, err := s.ollamaClient.ChatWithTools(agentCtx, msg.Content, history.messages(time.Now())); err == nil && len(calls) > 0 {
 				var results []string
 				for _, call := range calls {
 					if agentCtx.Err() != nil {
@@ -223,8 +230,10 @@ promptLoop:
 		tokenChan := make(chan string, 32)
 		errChan := make(chan error, 1)
 		genCtx, cancelGen := context.WithCancel(context.Background())
-		go s.ollamaClient.Generate(genCtx, effectivePrompt, tokenChan, errChan)
+		go s.ollamaClient.Generate(genCtx, history.promptBlock(time.Now())+effectivePrompt, tokenChan, errChan)
 
+		var spoken strings.Builder
+		completed := false
 	streamLoop:
 		for {
 			select {
@@ -249,9 +258,11 @@ promptLoop:
 				}
 			case token, ok := <-tokenChan:
 				if !ok {
+					completed = true
 					log.Printf("✅ [%s] Response complete", clientAddr)
 					break streamLoop
 				}
+				spoken.WriteString(token)
 				conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 				if err := conn.WriteJSON(Message{Type: "response_token", Content: token}); err != nil {
 					log.Printf("❌ Write error to %s: %v", clientAddr, err)
@@ -270,6 +281,11 @@ promptLoop:
 			}
 		}
 		cancelGen()
+		if completed {
+			// Only record finished answers: a cancelled partial is
+			// discarded in favour of the combined follow-up prompt.
+			history.add(time.Now(), msg.Content, spoken.String())
+		}
 		// Tell the client this stream is finished so it can flush TTS.
 		// Sent on cancel too, so the client can resync on a clean boundary.
 		if err := conn.WriteJSON(Message{Type: "response_done"}); err != nil {

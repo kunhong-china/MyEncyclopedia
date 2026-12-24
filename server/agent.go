@@ -85,11 +85,12 @@ var agentTools = []chatToolDef{
 	},
 }
 
-func (c *OllamaClient) ChatWithTools(ctx context.Context, prompt string) ([]ToolCall, error) {
+func (c *OllamaClient) ChatWithTools(ctx context.Context, prompt string, history []chatMessage) ([]ToolCall, error) {
 	messages := []chatMessage{}
 	if c.SystemPrompt != "" {
 		messages = append(messages, chatMessage{Role: "system", Content: c.SystemPrompt})
 	}
+	messages = append(messages, history...)
 	messages = append(messages, chatMessage{Role: "user", Content: prompt})
 	payload, _ := json.Marshal(chatRequest{
 		Model:    c.Model,

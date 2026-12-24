@@ -93,7 +93,7 @@ func briefingPromptWithResults(date string, results []string) string {
 // the fallback prompt was returned instead.
 func (s *Server) briefingPrompt(ctx context.Context, date string) (string, bool) {
 	if s.webSearchEnabled {
-		if calls, err := s.ollamaClient.ChatWithTools(ctx, briefingTaskPrompt(date)); err == nil && len(calls) > 0 {
+		if calls, err := s.ollamaClient.ChatWithTools(ctx, briefingTaskPrompt(date), nil); err == nil && len(calls) > 0 {
 			var results []string
 			searched := false
 			for _, call := range calls {
