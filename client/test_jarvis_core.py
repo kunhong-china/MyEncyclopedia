@@ -105,6 +105,20 @@ class RenderTerminalLatexTests(unittest.TestCase):
         self.assertEqual(core.render_terminal_latex(r"$\frac{a}{b} + \alpha$"), "a/b + α")
 
 
+class SplitByScriptTests(unittest.TestCase):
+    def test_pure_english_is_one_segment(self):
+        self.assertEqual(core.split_by_script("Hello world."), [("Hello world.", "en")])
+
+    def test_mixed_chinese_and_english(self):
+        self.assertEqual(
+            core.split_by_script("The answer is 大正方形面积. Done."),
+            [("The answer is", "en"), ("大正方形面积", "zh"), (". Done.", "en")])
+
+    def test_has_cjk(self):
+        self.assertTrue(core.has_cjk("面积"))
+        self.assertFalse(core.has_cjk("plain English 123"))
+
+
 if __name__ == "__main__":
     unittest.main()
 

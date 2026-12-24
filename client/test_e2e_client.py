@@ -391,6 +391,33 @@ class TextToSpeechDispatchTests(unittest.TestCase):
         self.assertEqual(calls[0][-2], "--output_file")
         self.assertEqual(calls[1], ["aplay", "-q", calls[0][-1]])
 
+    def test_cjk_segments_use_mandarin_voice_not_piper(self):
+        from unittest import mock
+        client = self._bare_client()  # LANGUAGE=en
+        spoken = []
+
+        async def fake_piper(text):
+            spoken.append(("piper", text))
+            return True, "output-fake.wav"
+
+        async def fake_edge(text, language=None):
+            spoken.append(("edge", text, language))
+            return True, "output-fake.mp3"
+
+        client._tts_piper = fake_piper
+        client._tts_edge = fake_edge
+        calls = []
+
+        async def fake_spawn(*argv, **kwargs):
+            return FakePlayerProcess(calls, argv)
+
+        with mock.patch.object(client_main.asyncio, "create_subprocess_exec", side_effect=fake_spawn):
+            asyncio.run(client.text_to_speech("The answer is 大正方形面积. Done."))
+        # English runs via piper; the CJK run via Edge as Mandarin.
+        self.assertEqual(spoken[0], ("piper", "The answer is"))
+        self.assertEqual(spoken[1], ("edge", "大正方形面积", "zh"))
+        self.assertEqual(spoken[2], ("piper", ". Done."))
+
     def test_falls_back_to_edge_when_no_local_engine(self):
         from unittest import mock
         saved = []

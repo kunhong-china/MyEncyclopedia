@@ -372,6 +372,37 @@ def clean_spoken_text(text):
     return cleaned
 
 
+# CJK Unified Ideographs (incl. extensions), kana, Hangul, and
+# CJK punctuation -- characters an English voice cannot pronounce
+# (Piper's English model says "Chinese letter" for each glyph).
+_CJK_RANGES = ((0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0x3040, 0x30FF),
+               (0xAC00, 0xD7AF), (0xF900, 0xFAFF), (0x3000, 0x303F))
+
+def is_cjk_char(ch):
+    code = ord(ch)
+    return any(lo <= code <= hi for lo, hi in _CJK_RANGES)
+
+def has_cjk(text):
+    return bool(text) and any(is_cjk_char(ch) for ch in text)
+
+def split_by_script(text):
+    """Split text into (segment, "zh"|"en") runs by script.
+
+    Consecutive CJK characters form a "zh" segment; everything else
+    (Latin, digits, ASCII punctuation) forms an "en" segment. Used
+    so Mandarin runs can be spoken by a Mandarin voice instead of
+    being read out as "Chinese letter" by the English voice.
+    """
+    segments = []
+    for ch in text or "":
+        language = "zh" if is_cjk_char(ch) else "en"
+        if segments and segments[-1][1] == language:
+            segments[-1] = (segments[-1][0] + ch, language)
+        else:
+            segments.append((ch, language))
+    return [(segment.strip(), language) for segment, language in segments if segment.strip()]
+
+
 _SUPERSCRIPTS = str.maketrans("0123456789+-=()abcefnpx", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ᵃᵇᶜᵉᶠⁿᵖˣ")
 _SUBSCRIPTS = str.maketrans("0123456789+-=()abcdefnpx", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐᵦ𝒄𝒅ₑ𝒇ₙₚₓ")
 _GREEK = {"alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "theta": "θ",

@@ -24,8 +24,11 @@ from jarvis_core import (
     parse_config,
     parse_message,
     clean_spoken_text,
+    has_cjk,
     render_terminal_latex,
+    split_by_script,
     combine_prompts,
+    normalize_language,
     edge_voice_for,
     encode_cancel,
     encode_ping,
@@ -230,25 +233,27 @@ class JarvisClient:
             return True, path
         return False, None
 
-    async def _tts_espeak(self, text):
+    async def _tts_espeak(self, text, language=None):
         """Local system TTS via espeak-ng/espeak. Returns (ok, path)."""
         binary = shutil.which("espeak-ng") or shutil.which("espeak")
         if not binary:
             return False, None
         path = f"output-{uuid.uuid4().hex}.wav"
         if await self._run_local_tts(
-            espeak_command(binary, path, text, espeak_voice_for(self.config.language)),
+            espeak_command(binary, path, text,
+                           espeak_voice_for(language or self.config.language)),
             text, input_text=False,
         ):
             return True, path
         return False, None
 
-    async def _tts_edge(self, text):
+    async def _tts_edge(self, text, language=None):
         """Online Microsoft Edge TTS (last resort; can return 503)."""
         import edge_tts
         path = f"output-{uuid.uuid4().hex}.mp3"
         try:
-            await edge_tts.Communicate(text, edge_voice_for(self.config.language)).save(path)
+            await edge_tts.Communicate(
+                text, edge_voice_for(language or self.config.language)).save(path)
             return True, path
         except asyncio.CancelledError:
             self._discard_audio_file(path)
@@ -257,31 +262,36 @@ class JarvisClient:
             print(f"Error in text-to-speech conversion: {exc}")
             return False, None
 
-    async def text_to_speech(self, text):
-        """Speak text, preferring local engines over online edge-tts.
+    async def _speak_segment(self, text, language):
+        """Synthesize and play one script-homogeneous segment.
 
-        TTS_ENGINE=auto tries piper -> espeak -> edge; a named engine
-        (piper/espeak/edge) tries only that one.
+        Returns True when played. CancelledError propagates so the
+        speech worker can be torn down cleanly.
         """
-        text = clean_spoken_text(text)
-        if not text:
-            return
         runners = {
             "piper": self._tts_piper,
             "espeak": self._tts_espeak,
             "edge": self._tts_edge,
         }
         gen = self._speech_state()["gen"]
-        for engine in tts_engine_order(self.config.tts_engine, self.config.language):
-            ok, path = await runners[engine](text)
+        order = tts_engine_order(self.config.tts_engine, language)
+        if language == "zh" and normalize_language(self.config.language) != "zh":
+            # The configured Piper voice is English in this case;
+            # never let it read CJK glyphs ("Chinese letter").
+            order = [engine for engine in order if engine != "piper"]
+        for engine in order:
+            if engine == "piper":
+                ok, path = await runners[engine](text)
+            else:
+                ok, path = await runners[engine](text, language)
             if ok and path:
                 break
         else:
-            print("Warning: all TTS engines failed; nothing spoken.")
-            return
+            print(f"Warning: all TTS engines failed for {language!r} segment; skipping.")
+            return False
         if self._speech_state()["gen"] != gen:
             self._discard_audio_file(path)
-            return  # superseded by an interrupt during synthesis
+            return False  # superseded by an interrupt during synthesis
         for command in player_commands(path):
             proc = None
             try:
@@ -309,12 +319,34 @@ class JarvisClient:
                     self._speech_state()["player"] = None
             if self._speech_state()["gen"] != gen:
                 self._discard_audio_file(path)
-                return  # interrupted mid-playback; don't try other players
+                return False  # interrupted mid-playback; don't try other players
             if proc is not None and proc.returncode == 0:
                 self._discard_audio_file(path)
-                return
+                return True
         print("Warning: Could not play audio. Please ensure mpg123 or paplay is installed.")
         self._discard_audio_file(path)
+        return False
+
+    async def text_to_speech(self, text):
+        """Speak text, preferring local engines over online edge-tts.
+
+        TTS_ENGINE=auto tries piper -> espeak -> edge; a named engine
+        (piper/espeak/edge) tries only that one. Mixed-script answers
+        (e.g. an English vision reply quoting Chinese) are spoken
+        segment by segment, with CJK runs routed to a Mandarin voice
+        instead of the English one.
+        """
+        text = clean_spoken_text(text)
+        if not text:
+            return
+        if normalize_language(self.config.language) == "zh" or not has_cjk(text):
+            await self._speak_segment(text, self.config.language)
+            return
+        gen = self._speech_state()["gen"]
+        for segment, language in split_by_script(text):
+            if self._speech_state()["gen"] != gen:
+                return  # interrupted between segments
+            await self._speak_segment(segment, language)
 
     @staticmethod
     def _discard_audio_file(path):
