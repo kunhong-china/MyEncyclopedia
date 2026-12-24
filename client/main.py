@@ -56,12 +56,17 @@ try:
 except ImportError:  # pragma: no cover - dotenv is in requirements.txt
     pass
 
+from terminal_ui import StatusUI
+
 CONFIG: ClientConfig = parse_config(os.environ)
 
 
 class JarvisClient:
     def __init__(self, config=CONFIG):
         self.config = config
+        # ASCII-art status display; diagnostics go to a log file so
+        # the terminal only shows status art and conversation.
+        self._ui = StatusUI(log_file=self.config.log_file or None)
         self._shutdown = None  # asyncio.Event, created in listen_and_process
         self._keepalive_task = None
         self._shutdown_cleaned = False
@@ -77,6 +82,22 @@ class JarvisClient:
         self._audio_reader_thread = None
         self._init_models()
         self._init_audio()
+
+    def _log(self, message):
+        """Write a diagnostic to the log file (never to the terminal).
+
+        Safe on bare test clients built with object.__new__, which
+        never ran __init__.
+        """
+        ui = self.__dict__.get("_ui")
+        if ui is not None:
+            ui.log(message)
+
+    def _show(self, state, detail=""):
+        """Update the status art; no-op on bare test clients."""
+        ui = self.__dict__.get("_ui")
+        if ui is not None:
+            ui.show(state, detail)
 
     def _init_models(self):
         import openwakeword
@@ -187,7 +208,7 @@ class JarvisClient:
                     self._speech_state()["synth"] = None
             return proc.returncode == 0
         except Exception as exc:
-            print(f"Local TTS failed ({command[0]}): {exc}")
+            self._log(f"Local TTS failed ({command[0]}): {exc}")
             return False
 
     async def _stop_proc(self, proc, timeout=2.0):
@@ -226,7 +247,7 @@ class JarvisClient:
             return False, None
         voice = resolve_piper_voice(self.config)
         if not os.path.isfile(voice):
-            print(f"Piper voice file not found: {voice} (run setup.sh)")
+            self._log(f"Piper voice file not found: {voice} (run setup.sh)")
             return False, None
         path = f"output-{uuid.uuid4().hex}.wav"
         if await self._run_local_tts(piper_command(voice, path), text):
@@ -259,7 +280,7 @@ class JarvisClient:
             self._discard_audio_file(path)
             raise
         except Exception as exc:
-            print(f"Error in text-to-speech conversion: {exc}")
+            self._log(f"Error in text-to-speech conversion: {exc}")
             return False, None
 
     async def _speak_segment(self, text, language):
@@ -287,7 +308,7 @@ class JarvisClient:
             if ok and path:
                 break
         else:
-            print(f"Warning: all TTS engines failed for {language!r} segment; skipping.")
+            self._log(f"Warning: all TTS engines failed for {language!r} segment; skipping.")
             return False
         if self._speech_state()["gen"] != gen:
             self._discard_audio_file(path)
@@ -312,7 +333,7 @@ class JarvisClient:
                 self._discard_audio_file(path)
                 raise
             except Exception as exc:
-                print(f"Failed to play with {command}: {exc}")
+                self._log(f"Failed to play with {command}: {exc}")
                 continue
             finally:
                 if proc is not None and self._speech_state().get("player") is proc:
@@ -323,7 +344,7 @@ class JarvisClient:
             if proc is not None and proc.returncode == 0:
                 self._discard_audio_file(path)
                 return True
-        print("Warning: Could not play audio. Please ensure mpg123 or paplay is installed.")
+        self._log("Warning: Could not play audio. Please ensure mpg123 or paplay is installed.")
         self._discard_audio_file(path)
         return False
 
@@ -390,7 +411,7 @@ class JarvisClient:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                print(f"Speech error: {exc}")
+                self._log(f"Speech error: {exc}")
             finally:
                 # Only clear if this sentence is still the active one;
                 # a cancelled worker must not clobber its replacement.
@@ -483,7 +504,7 @@ class JarvisClient:
             # player starts) must not kill the session: leave
             # _audio_running False so _read_chunk fails fast and the
             # recovery loop retries on the next chunk.
-            print(f"Could not start audio stream: {exc}")
+            self._log(f"Could not start audio stream: {exc}")
             self._audio_running = False
 
     def _restart_audio_stream(self):
@@ -505,7 +526,7 @@ class JarvisClient:
         try:
             self.stream.stop_stream()
         except Exception as exc:
-            print(f"Could not stop audio stream: {exc}")
+            self._log(f"Could not stop audio stream: {exc}")
 
     def _read_chunk(self):
         # Pop the next 80 ms chunk pushed by _audio_reader; run off
@@ -581,7 +602,7 @@ class JarvisClient:
                 # crashing the whole session.
                 if not self._audio_recovery_allowed():
                     raise asyncio.CancelledError
-                print(f"Audio stream error while recording: {exc}; restarting...")
+                self._log(f"Audio stream error while recording: {exc}; restarting...")
                 self._restart_audio_stream()
                 self._start_audio()
                 read_errors += 1
@@ -610,7 +631,8 @@ class JarvisClient:
 
         from vision import VisionCapture, build_vision_prompt, save_snapshot, vision_request_body
 
-        print("Vision: opening camera...", flush=True)
+        self._show("snapshot")
+        self._log("Vision: opening camera...")
         try:
             def _capture():
                 capture = VisionCapture()
@@ -632,12 +654,12 @@ class JarvisClient:
         # a save failure must never break the vision request itself.
         try:
             saved = save_snapshot(image, self._snapshot_directory())
-            print(f"Vision: snapshot saved to {saved}", flush=True)
+            self._log(f"Vision: snapshot saved to {saved}")
         except Exception as exc:
-            print(f"Vision: could not save snapshot: {exc}", flush=True)
+            self._log(f"Vision: could not save snapshot: {exc}")
         # Acknowledge immediately: the vision model takes ~15 s, and
         # silence made users think the prompt had been missed.
-        print("Vision: snapshot taken...", flush=True)
+        self._log("Vision: snapshot taken...")
         self._queue_speech("Snapshot taken.")
         url = self.config.server_url.replace("ws://", "http://").replace("/ws", "/vision")
         payload = json.dumps(vision_request_body(image, build_vision_prompt(user_prompt))).encode()
@@ -663,18 +685,18 @@ class JarvisClient:
         print(f"Vision: {render_terminal_latex(description)}", flush=True)
         return description
 
-    @staticmethod
-    async def _thinking_animation(stop_event, status):
-        """Cycle '<label>.', '<label>..', '<label>...' on one line.
+    async def _thinking_animation(self, stop_event, status):
+        """Animate the status UI while waiting for the first token.
 
         status is a one-element list shared with the caller so a
         tool_use message can swap the label (e.g. 'Searching the web
-        for: ...') while the animation keeps running.
+        for: ...') while the animation keeps running. The label's
+        leading word picks the art: 'Searching...' uses the
+        magnifying glass, everything else the thought bubble.
         """
-        dots = 1
         while not stop_event.is_set():
-            print(f"\r{status[0]}{'.' * dots}", end="", flush=True)
-            dots = dots % 3 + 1
+            label = status[0] or "Thinking"
+            self._show("searching" if label.startswith("Searching") else "thinking", label)
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=0.3)
             except asyncio.TimeoutError:
@@ -726,7 +748,7 @@ class JarvisClient:
                     # speaking): restart and keep collecting.
                     if not self._audio_recovery_allowed():
                         raise asyncio.CancelledError
-                    print(f"Audio stream error: {exc}; restarting...")
+                    self._log(f"Audio stream error: {exc}; restarting...")
                     self._restart_audio_stream()
                     self._start_audio()
                     continue
@@ -737,7 +759,7 @@ class JarvisClient:
                     try:
                         follow_up = await self._record_prompt()
                     except Exception as exc:
-                        print(f"Follow-up recording failed: {exc}; continuing to wait...")
+                        self._log(f"Follow-up recording failed: {exc}; continuing to wait...")
                         continue
                     if not follow_up:
                         print("No speech detected, continuing to wait...")
@@ -774,6 +796,7 @@ class JarvisClient:
                         continue  # empty heartbeat chunk; keep waiting
                     if first_token:
                         stop_event.set()
+                        self._show("speaking")
                         print("\nServer: ", end="", flush=True)
                     print(data.get("content", ""), end="", flush=True)
                     first_token = False
@@ -787,7 +810,7 @@ class JarvisClient:
             except asyncio.CancelledError:
                 pass
             if first_token:
-                print()  # clear the Thinking... line
+                pass  # status UI keeps its last frame; nothing to erase
         # Flush the tail only on a completed response; an interrupted
         # partial answer is discarded in favour of the combined prompt.
         if not interrupted:
@@ -840,6 +863,7 @@ class JarvisClient:
         from websockets import connect
 
         print(f"Jarvis is listening... (Wake word: {self.config.wake_word})")
+        self._show("idle")
         # Disable client keepalive pings: the Go server's synchronous
         # ReadJSON loop can miss the ping deadline and drop the session.
         async with connect(self.config.server_url, ping_interval=None, ping_timeout=None) as websocket:
@@ -857,6 +881,7 @@ class JarvisClient:
                 pass
 
             self._start_audio()
+            self._show("listening")
             detector = WakeWordDetector(
                 self.config.wake_word_threshold,
                 self.config.wake_word_low_threshold,
@@ -871,7 +896,7 @@ class JarvisClient:
                 except Exception as exc:
                     if not self._audio_recovery_allowed():
                         raise asyncio.CancelledError
-                    print(f"Audio stream error: {exc}; restarting...")
+                    self._log(f"Audio stream error: {exc}; restarting...")
                     self._restart_audio_stream()
                     self._start_audio()
                     continue
@@ -883,8 +908,8 @@ class JarvisClient:
                 diag_rms_sum += int((sum(int(s) * int(s) for s in samples) / len(samples)) ** 0.5)
                 diag_max_score = max(diag_max_score, float(predictions.get(self.wake_word_key, 0.0)))
                 if diag_chunks >= 50:
-                    print(f"Listening... rms={diag_rms_sum // diag_chunks} "
-                          f"max_score={diag_max_score:.3f} (threshold {self.config.wake_word_threshold})")
+                    self._log(f"Listening... rms={diag_rms_sum // diag_chunks} "
+                              f"max_score={diag_max_score:.3f} (threshold {self.config.wake_word_threshold})")
                     diag_chunks = 0
                     diag_max_score = 0.0
                     diag_rms_sum = 0
@@ -897,8 +922,12 @@ class JarvisClient:
                     # live response still works via _collect_one.
                     detector.reset()
                     continue
+                # Restores "listening" after recording / thinking /
+                # vision; show() dedupes and rate-limits repeats.
+                self._show("listening")
                 if detector.feed(predictions, self.wake_word_key):
-                    print("Wake word detected!")
+                    self._log("Wake word detected!")
+                    self._show("recording")
                     await self._cancel_speech()
                     prompt = await self._record_prompt()
                     detector.reset()
@@ -1020,7 +1049,8 @@ class JarvisClient:
             exc = session.exception()
             if exc is None:
                 break
-            print(f"Connection error: {exc}. Reconnecting in {self.config.reconnect_delay}s...")
+            self._show("reconnecting", f"Reconnecting in {self.config.reconnect_delay}s...")
+            self._log(f"Connection error: {exc}. Reconnecting in {self.config.reconnect_delay}s...")
             self._restart_audio_stream()
             try:
                 await asyncio.wait_for(self._shutdown.wait(), timeout=self.config.reconnect_delay)

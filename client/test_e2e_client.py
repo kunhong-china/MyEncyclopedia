@@ -5,6 +5,7 @@ microphone, network, or speech services.
 """
 
 import asyncio
+import os
 import time
 import json
 import unittest
@@ -106,6 +107,8 @@ class CollectResponseTests(unittest.TestCase):
         ], delays=[0.35, 0.35])
         captured = io.StringIO()
         with contextlib.redirect_stdout(captured):
+            # Attach the UI inside the redirect so it writes to the buffer.
+            client._ui = client_main.StatusUI(log_file=os.devnull)
             asyncio.run(client._collect_response(ws, "Hello?"))
         output = captured.getvalue()
         self.assertIn("Searching the web for: Sydney weather", output)
@@ -734,13 +737,15 @@ class ThinkingIndicatorTests(unittest.TestCase):
         stub_mic(client)
         buffer = io.StringIO()
         with redirect_stdout(buffer):
+            # Attach the UI inside the redirect so it writes to the buffer.
+            client._ui = client_main.StatusUI(log_file=os.devnull)
             asyncio.run(client._collect_response(SlowSocket([
                 {"type": "response_token", "content": "Hello "},
                 {"type": "response_token", "content": "world."},
                 {"type": "response_done"},
             ]), "Hello?"))
         output = buffer.getvalue()
-        self.assertIn("Thinking.", output)
+        self.assertIn("[thinking] Thinking", output)
         self.assertEqual(output.count("Server: "), 1)
         self.assertIn("Hello world.", output)
         self.assertEqual(spoken, ["Hello world."])

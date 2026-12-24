@@ -1,0 +1,173 @@
+"""ASCII-art status UI for the Jarvis terminal client.
+
+Draws a small state-dependent mascot on a TTY, redrawn in place with
+cursor-up escapes, and falls back to a single ``[state] detail`` line
+per state change when stdout is piped or redirected. Verbose
+diagnostics go to a log file via :meth:`StatusUI.log` so the terminal
+stays readable. Pure stdlib: no audio or model dependencies.
+"""
+
+import os
+import sys
+import threading
+import time
+from datetime import datetime
+
+# Each state has two three-line art frames; render_status() appends a
+# fourth ``[state] label`` line. Pure ASCII only.
+_ART = {
+    "idle": (
+        ("    .--.", "   ( -_- ) z", "    '--'"),
+        ("    .--.", "   ( -_- )  z", "    '--'"),
+    ),
+    "listening": (
+        ("    |  ~", "   ( o ) ~", "    '--'"),
+        ("     ~  |", "   ~ ( o )", "    '--'"),
+    ),
+    "recording": (
+        ("    __", "   |  | ##", "    ||  #"),
+        ("    __", "   |  | #", "    ||  ##"),
+    ),
+    "thinking": (
+        ("     . .", "   ( ... )", "    ' '  o"),
+        ("      .  .", "   ( ..  )", "    ' '  o"),
+    ),
+    "searching": (
+        ("   .--.", "  (    )", "   '--' \\"),
+        ("    .--.", "   (    )", "    '--' \\"),
+    ),
+    "snapshot": (
+        ("   .-------.", "  /  [   ]  \\", "   '-------'"),
+        ("   .-------. *", "  /  [   ]  \\", "   '-------'"),
+    ),
+    "speaking": (
+        ("    .--.", "   ( o o ) )", "    '--'  ))"),
+        ("    .--.", "   ( o o )  )", "    '--' ))"),
+    ),
+    "reconnecting": (
+        ("    .----.", "   /  o  \\>", "    '----'"),
+        ("    .----.", "   <\\  o  /", "    '----'"),
+    ),
+}
+
+_DEFAULT_LABELS = {
+    "idle": "Idle",
+    "listening": "Listening",
+    "recording": "Recording",
+    "thinking": "Thinking",
+    "searching": "Searching",
+    "snapshot": "Taking snapshot",
+    "speaking": "Speaking",
+    "reconnecting": "Reconnecting",
+}
+
+_FALLBACK_STATE = "thinking"
+
+
+def _normalize(state):
+    state = str(state or "").strip().lower()
+    return state if state in _ART else _FALLBACK_STATE
+
+
+def render_status(state, frame=0, detail=""):
+    """Render one status block: three art lines plus a label line."""
+    state = _normalize(state)
+    frames = _ART[state]
+    art = frames[int(frame) % len(frames)]
+    label = str(detail or "").strip() or _DEFAULT_LABELS[state]
+    return "\n".join((*art, f"[{state}] {label}"))
+
+
+class StatusUI:
+    """State display plus a timestamped diagnostic log file.
+
+    On a TTY, :meth:`show` redraws the art block in place. Repeated
+    calls with the same state/detail are rate-limited so a hot loop
+    (e.g. the 80 ms mic loop) animates at a steady pace instead of
+    flickering. Off a TTY, only state/detail changes print a line.
+    """
+
+    def __init__(self, log_file=None, stream=None):
+        self._stream = stream if stream is not None else sys.stdout
+        try:
+            self._is_tty = bool(self._stream.isatty())
+        except Exception:
+            self._is_tty = False
+        if log_file:
+            self.log_file = log_file
+        else:
+            self.log_file = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), "jarvis.log")
+        self._lock = threading.Lock()
+        self._state = None
+        self._detail = ""
+        self._frame = 0
+        self._lines = 0  # block height currently drawn on a TTY
+        self._last_draw = 0.0
+        self._min_interval = 0.25
+
+    def show(self, state, detail=""):
+        state = _normalize(state)
+        detail = str(detail or "")
+        now = time.monotonic()
+        with self._lock:
+            changed = state != self._state or detail != self._detail
+            if not self._is_tty:
+                if not changed:
+                    return
+                self._state, self._detail = state, detail
+                print(f"[{state}] {detail.strip() or _DEFAULT_LABELS[state]}",
+                      file=self._stream, flush=True)
+                return
+            if not changed and now - self._last_draw < self._min_interval:
+                return
+            self._state, self._detail = state, detail
+            self._last_draw = now
+            block = render_status(state, self._frame, detail)
+            self._frame += 1
+            lines = block.split("\n")
+            out = []
+            if self._lines:
+                out.append(f"\x1b[{self._lines}A")
+            for index, line in enumerate(lines):
+                out.append(f"\r{line}\x1b[K")
+                if index < len(lines) - 1:
+                    out.append("\n")
+            self._stream.write("".join(out))
+            self._stream.flush()
+            self._lines = len(lines)
+
+    def clear(self):
+        """Erase the drawn TTY block and reset the cursor above it."""
+        with self._lock:
+            if not self._is_tty or not self._lines:
+                self._state = None
+                self._detail = ""
+                return
+            parts = [f"\x1b[{self._lines}A"]
+            for index in range(self._lines):
+                parts.append("\r\x1b[K")
+                if index < self._lines - 1:
+                    parts.append("\n")
+            parts.append(f"\x1b[{self._lines}A")
+            self._stream.write("".join(parts))
+            self._stream.flush()
+            self._lines = 0
+            self._state = None
+            self._detail = ""
+
+    def log(self, message):
+        """Append a timestamped diagnostic line to the log file.
+
+        Never raises: a logging failure must not kill the client.
+        """
+        try:
+            directory = os.path.dirname(os.path.abspath(self.log_file))
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            with self._lock:
+                with open(self.log_file, "a", encoding="utf-8") as handle:
+                    handle.write(f"{stamp} {message}\n")
+        except Exception:
+            pass
