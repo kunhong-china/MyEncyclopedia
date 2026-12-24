@@ -256,6 +256,12 @@ class VisionPromptTests(unittest.TestCase):
         for prompt in ["what is the weather?", "tell me about China", ""]:
             self.assertFalse(core.is_vision_prompt(prompt), prompt)
 
+    def test_ack_echo_detection(self):
+        for prompt in ["Snapshot taken.", "snapshot taken", "Snack shot taken."]:
+            self.assertTrue(core.is_ack_echo(prompt), prompt)
+        for prompt in ["Snapshot taken. So what's this?", "what do you see?", ""]:
+            self.assertFalse(core.is_ack_echo(prompt), prompt)
+
 
 class LanguageTests(unittest.TestCase):
     def test_normalize_language(self):

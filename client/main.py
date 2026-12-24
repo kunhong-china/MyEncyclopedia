@@ -32,6 +32,7 @@ from jarvis_core import (
     piper_command,
     strip_wake_word,
     is_vision_prompt,
+    is_ack_echo,
     WakeWordDetector,
     espeak_command,
     resolve_piper_voice,
@@ -742,11 +743,21 @@ class JarvisClient:
         is concatenated onto the original prompt, the old generation
         is cancelled, and the answer to the combined prompt is
         collected instead. Repeat interruptions keep concatenating.
+
+        A vision follow-up is answered locally instead: _collect_one
+        already cancelled the server generation, so sending the
+        combined text would make the server answer "no photo came
+        through" -- the photo was never sent over the WebSocket.
         """
         current = prompt
         while True:
             follow_up = await self._collect_one(websocket)
             if not follow_up:
+                await self._drain_speech()
+                return
+            if self.config.vision_enabled and is_vision_prompt(follow_up):
+                print(f"You: {follow_up}")
+                self._queue_speech(await self._ask_vision())
                 await self._drain_speech()
                 return
             current = combine_prompts(current, follow_up)
@@ -817,6 +828,15 @@ class JarvisClient:
                     diag_chunks = 0
                     diag_max_score = 0.0
                     diag_rms_sum = 0
+                if self._speech_is_active():
+                    # Half-duplex while idle speech plays (briefing,
+                    # "Snapshot taken.", the vision description): the
+                    # mic hears our own TTS and the wake-word model
+                    # false-triggers on it, recording our own words
+                    # as if the user had said them. Interrupting a
+                    # live response still works via _collect_one.
+                    detector.reset()
+                    continue
                 if detector.feed(predictions, self.wake_word_key):
                     print("Wake word detected!")
                     await self._cancel_speech()
@@ -825,12 +845,21 @@ class JarvisClient:
                     if not prompt:
                         print("No speech detected, listening again...")
                         continue
+                    if is_ack_echo(prompt):
+                        print("Ignoring snapshot acknowledgement echo.")
+                        continue
                     print(f"You: {prompt}")
                     if self.config.vision_enabled and is_vision_prompt(prompt):
                         self._queue_speech(await self._ask_vision())
                         continue
                     await websocket.send(encode_prompt(prompt))
                     await self._collect_response(websocket, prompt)
+
+    def _speech_is_active(self):
+        """True while the speech worker is playing or has queued text."""
+        state = self._speech_state()
+        return state.get("active_gen") is not None or (
+            state.get("queue") is not None and not state["queue"].empty())
 
     def request_shutdown(self):
         """Signal handler entry point: ask the loop to stop cleanly.

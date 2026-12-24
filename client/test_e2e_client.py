@@ -73,6 +73,27 @@ class CollectResponseTests(unittest.TestCase):
         asyncio.run(client._collect_response(ws, "Hello?"))
         self.assertEqual(spoken, ["Hello world.", "How are you?"])
 
+    def test_vision_follow_up_answered_locally_not_sent_to_server(self):
+        # Regression: an interrupt follow-up went through
+        # _collect_response with no vision check, so the server
+        # answered "no photo came through" -- the photo never
+        # travels over the WebSocket.
+        spoken = []
+        client = self._make_client(spoken)
+        client.config.vision_enabled = True
+        calls = iter(["what do you see?"])
+        client._collect_one = lambda ws: asyncio.sleep(0, result=next(calls, ""))
+
+        async def fake_vision():
+            spoken.append("Snapshot taken.")
+            return "A red door."
+
+        client._ask_vision = fake_vision
+        ws = FakeWebSocket([])
+        asyncio.run(client._collect_response(ws, "Hello?"))
+        self.assertEqual(ws.sent, [])  # nothing sent to the server
+        self.assertEqual(spoken, ["Snapshot taken.", "A red door."])
+
     def test_tool_use_updates_thinking_label(self):
         import io
         import contextlib

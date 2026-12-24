@@ -240,6 +240,16 @@ def is_vision_prompt(text):
     lower = (text or "").strip().lower()
     return any(phrase in lower for phrase in VISION_PHRASES)
 
+# The client's own "Snapshot taken." acknowledgement, as heard back
+# through the mic (Whisper often hears "snack shot taken"). A
+# transcript that is only this is our own speech echoing, not input.
+_ACK_ECHO_PHRASES = ("snapshot taken", "snack shot taken")
+
+def is_ack_echo(text):
+    """True when the transcript is just the snapshot acknowledgement echoing."""
+    normalized = (text or "").strip().lower().rstrip("!.?").strip()
+    return normalized in _ACK_ECHO_PHRASES
+
 
 def encode_prompt(text):
     return json.dumps({"type": "prompt", "content": text})
