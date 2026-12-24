@@ -472,6 +472,14 @@ class AudioLifecycleTests(unittest.TestCase):
         self._client_with_stream(stream)._start_audio()
         self.assertEqual(stream.starts, 1)  # already running: no-op
 
+    def test_start_failure_does_not_raise(self):
+        class BrokenStream(FakeStream):
+            def start_stream(self):
+                raise OSError(-9988, "Input stream closed")
+        client = self._client_with_stream(BrokenStream(active=False))
+        client._start_audio()  # must not propagate: session survives
+        self.assertFalse(client._audio_running)
+
     def test_restart_stops_and_leaves_paused(self):
         stream = FakeStream(active=True)
         self._client_with_stream(stream)._restart_audio_stream()

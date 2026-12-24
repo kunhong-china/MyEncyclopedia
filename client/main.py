@@ -24,6 +24,7 @@ from jarvis_core import (
     parse_config,
     parse_message,
     clean_spoken_text,
+    render_terminal_latex,
     combine_prompts,
     edge_voice_for,
     encode_cancel,
@@ -432,18 +433,26 @@ class JarvisClient:
             return
         if getattr(self, "stream", None) is None:
             return
-        if not self.stream.is_active():
-            # Drop chunks captured while paused (greeting wait) so
-            # the first predictions use fresh audio.
-            aq = self.__dict__.get("_audio_queue")
-            if aq is not None:
-                while not aq.empty():
-                    try:
-                        aq.get_nowait()
-                    except Exception:
-                        break
-            self.stream.start_stream()
-            self._audio_running = True
+        try:
+            if not self.stream.is_active():
+                # Drop chunks captured while paused (greeting wait) so
+                # the first predictions use fresh audio.
+                aq = self.__dict__.get("_audio_queue")
+                if aq is not None:
+                    while not aq.empty():
+                        try:
+                            aq.get_nowait()
+                        except Exception:
+                            break
+                self.stream.start_stream()
+                self._audio_running = True
+        except Exception as exc:
+            # A PyAudio start failure (e.g. device busy while the TTS
+            # player starts) must not kill the session: leave
+            # _audio_running False so _read_chunk fails fast and the
+            # recovery loop retries on the next chunk.
+            print(f"Could not start audio stream: {exc}")
+            self._audio_running = False
 
     def _restart_audio_stream(self):
         """Recover from overflow/closed stream errors (PyAudio -9981/-9988).
@@ -618,7 +627,7 @@ class JarvisClient:
         # The WebSocket path prints "Server: ..." as tokens stream in;
         # vision has no streaming, so print the full answer here --
         # otherwise the reply only ever exists as TTS audio.
-        print(f"Vision: {description}", flush=True)
+        print(f"Vision: {render_terminal_latex(description)}", flush=True)
         return description
 
     @staticmethod

@@ -352,8 +352,80 @@ def clean_spoken_text(text):
     # Emphasis / code markers, paired or stray.
     cleaned = re.sub(r"\*\*|__|`|~~", "", cleaned)
     cleaned = cleaned.replace("*", "").replace("`", "")
+    # LaTeX math from vision answers: "$20$" / "$$x^2$$" would be
+    # pronounced "dollar ... dollar" by TTS. Strip the $ delimiters
+    # and say the common operators in words instead.
+    cleaned = re.sub(r"\$\$?([^$]+)\$\$?", r"\1", cleaned)
+    for _ in range(3):
+        cleaned = re.sub(r"\\frac\{([^{}]*)\}\{([^{}]*)\}", r"\1 over \2", cleaned)
+        cleaned = re.sub(r"\\sqrt\{([^{}]*)\}", r"square root of \1", cleaned)
+    cleaned = re.sub(r"\\(times|cdot)\b", " times ", cleaned)
+    cleaned = re.sub(r"\\div\b", " divided by ", cleaned)
+    cleaned = re.sub(r"\\pm\b", " plus or minus ", cleaned)
+    cleaned = re.sub(r"\\(leq|le)\b", " less than or equal to ", cleaned)
+    cleaned = re.sub(r"\\(geq|ge)\b", " greater than or equal to ", cleaned)
+    cleaned = re.sub(r"\\approx\b", " approximately ", cleaned)
+    cleaned = re.sub(r"\\neq\b", " not equal to ", cleaned)
+    cleaned = cleaned.replace("^", " to the power ").replace("$", "")
+    cleaned = re.sub(r"\\([A-Za-z]+)", r"\1", cleaned)  # \alpha -> alpha
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned
+
+
+_SUPERSCRIPTS = str.maketrans("0123456789+-=()abcefnpx", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ᵃᵇᶜᵉᶠⁿᵖˣ")
+_SUBSCRIPTS = str.maketrans("0123456789+-=()abcdefnpx", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐᵦ𝒄𝒅ₑ𝒇ₙₚₓ")
+_GREEK = {"alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "theta": "θ",
+          "lambda": "λ", "mu": "μ", "sigma": "σ", "phi": "φ", "pi": "π",
+          "infty": "∞", "epsilon": "ε", "omega": "ω", "Delta": "Δ", "Pi": "Π"}
+_MATH_SYMBOLS = {"times": "×", "cdot": "·", "div": "÷", "pm": "±",
+                 "leq": "≤", "le": "≤", "geq": "≥", "ge": "≥",
+                 "approx": "≈", "neq": "≠", "rightarrow": "→", "leftarrow": "←",
+                 "ldots": "…", "cdots": "⋯", "in": "∈", "notin": "∉"}
+_VULGAR_FRACTIONS = {("1", "2"): "½", ("1", "3"): "⅓", ("2", "3"): "⅔",
+                     ("1", "4"): "¼", ("3", "4"): "¾", ("1", "5"): "⅕",
+                     ("2", "5"): "⅖", ("3", "5"): "⅗", ("4", "5"): "⅘",
+                     ("1", "6"): "⅙", ("5", "6"): "⅚", ("1", "8"): "⅛",
+                     ("3", "8"): "⅜", ("5", "8"): "⅝", ("7", "8"): "⅞"}
+
+def _latex_group_to_unicode(inner):
+    """Best-effort Unicode for one braced group, e.g. {10} -> 10."""
+    return _latex_to_unicode(inner)
+
+def _latex_to_unicode(math):
+    # Text-like commands first: \text{...} / \mathbf{...} -> contents.
+    for _ in range(3):
+        math = re.sub(r"\\(?:text|mathbf|mathrm|operatorname|mbox)\{([^{}]*)\}", r"\1", math)
+        math = re.sub(r"\\frac\{([^{}]*)\}\{([^{}]*)\}",
+                      lambda m: _VULGAR_FRACTIONS.get((m.group(1), m.group(2)),
+                                                      f"{_latex_group_to_unicode(m.group(1))}/{_latex_group_to_unicode(m.group(2))}"),
+                      math)
+        math = re.sub(r"\\sqrt\{([^{}]*)\}", r"√\1", math)
+        math = re.sub(r"\\sqrt([^\s{}])", r"√\1", math)
+    math = re.sub(r"\\(?:left|right|displaystyle|limits|nolimits)\b", "", math)
+    math = re.sub(r"\\([A-Za-z]+)", lambda m: _GREEK.get(m.group(1), _MATH_SYMBOLS.get(m.group(1), m.group(1))), math)
+    # Exponents / subscripts: ^{...} / ^x, _{...} / _x.
+    def _script(match, table):
+        inner = match.group(1) or match.group(2) or ""
+        converted = inner.translate(table)
+        return converted if converted != inner else f"^{{{inner}}}" if "^" in match.group(0) else f"_{{{inner}}}"
+    math = re.sub(r"\^\{([^{}]*)\}|\^([^\s{}])", lambda m: _script(m, _SUPERSCRIPTS), math)
+    math = re.sub(r"_\{([^{}]*)\}|_([^\s{}])", lambda m: _script(m, _SUBSCRIPTS), math)
+    math = math.replace(r"\{", "{").replace(r"\}", "}")
+    math = re.sub(r"\{([^{}]*)\}", r"\1", math)  # bare {x} -> x
+    return math
+
+def render_terminal_latex(text):
+    """Render $...$ / $$...$$ LaTeX as Unicode for plain terminals.
+
+    A terminal has no LaTeX typesetter, so this is a readable
+    approximation -- $x^2$ becomes x², $\\frac{1}{2}$ becomes ½,
+    $\\times$ becomes × -- not stacked fractions or full TeX.
+    Text outside math spans is returned unchanged.
+    """
+    if not text or "$" not in text:
+        return text or ""
+    return re.sub(r"\$\$([^\$]+)\$\$|\$([^\$]+)\$",
+                  lambda m: _latex_to_unicode(m.group(1) or m.group(2)), text)
 
 
 # Local engines first: piper is neural and offline; espeak-ng is a

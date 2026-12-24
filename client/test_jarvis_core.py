@@ -89,6 +89,22 @@ class ProtocolTests(unittest.TestCase):
             self.assertNotIn(";", " ".join(cmd))
 
 
+class RenderTerminalLatexTests(unittest.TestCase):
+    def test_dollar_delimiters_removed(self):
+        self.assertEqual(core.render_terminal_latex("It costs $20$ and '$10$'."),
+                         "It costs 20 and '10'.")
+        self.assertEqual(core.render_terminal_latex("No math here."), "No math here.")
+
+    def test_superscripts_subscripts_and_symbols(self):
+        self.assertEqual(core.render_terminal_latex("$x^2 + y_1$"), "x² + y₁")
+        self.assertEqual(core.render_terminal_latex("$x^{10}$"), "x¹⁰")
+        self.assertEqual(core.render_terminal_latex(r"$\sqrt{9} \geq 3$"), "√9 ≥ 3")
+
+    def test_fractions_and_greek(self):
+        self.assertEqual(core.render_terminal_latex(r"$$\frac{1}{2} \times \pi$$"), "½ × π")
+        self.assertEqual(core.render_terminal_latex(r"$\frac{a}{b} + \alpha$"), "a/b + α")
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -206,6 +222,18 @@ class CleanSpokenTextTests(unittest.TestCase):
                          "Sydney weather Warm.")
         self.assertEqual(core.clean_spoken_text("Check [the forecast](https://example.com)."),
                          "Check the forecast.")
+
+    def test_strips_latex_dollar_delimiters(self):
+        self.assertEqual(core.clean_spoken_text("It costs $20$ and '$10$'."),
+                         "It costs 20 and '10'.")
+        self.assertEqual(core.clean_spoken_text("$$x^2$$ equals $x * x$."),
+                         "x to the power 2 equals x x.")
+
+    def test_speaks_latex_operators_in_words(self):
+        self.assertEqual(core.clean_spoken_text(r"$\frac{1}{2} \times 4$"),
+                         "1 over 2 times 4")
+        self.assertEqual(core.clean_spoken_text(r"$\sqrt{9} \geq 3$"),
+                         "square root of 9 greater than or equal to 3")
 
     def test_stray_asterisks_and_empty(self):
         self.assertNotIn("*", core.clean_spoken_text("2 * 3 = 6"))
