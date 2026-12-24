@@ -122,5 +122,56 @@ class VisionTests(unittest.TestCase):
             else: sys.modules["cv2"] = old
 
 
+class SaveSnapshotTests(unittest.TestCase):
+    def test_writes_jpeg_and_prunes_to_keep(self):
+        import base64
+        import os
+        import tempfile
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = base64.b64encode(b"\xff\xd8fake-jpeg").decode()
+            paths = []
+            for _ in range(3):
+                paths.append(vision.save_snapshot(payload, tmp, keep=2))
+                time.sleep(1.1)  # distinct second-resolution filenames
+            self.assertTrue(os.path.isfile(paths[-1]))
+            with open(paths[-1], "rb") as handle:
+                self.assertEqual(handle.read(), b"\xff\xd8fake-jpeg")
+            self.assertFalse(os.path.exists(paths[0]))  # pruned
+            self.assertTrue(os.path.isfile(paths[1]))
+            self.assertEqual(
+                sorted(os.listdir(tmp)),
+                sorted(os.path.basename(p) for p in paths[1:]))
+
+    def test_rejects_empty_and_bad_base64(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                vision.save_snapshot("", tmp)
+            with self.assertRaises(ValueError):
+                vision.save_snapshot("not base64!", tmp)
+
+
+class BuildVisionPromptTests(unittest.TestCase):
+    def test_empty_defaults_to_describe(self):
+        self.assertIn("Describe what you can see", vision.build_vision_prompt())
+        self.assertIn("Describe what you can see", vision.build_vision_prompt(""))
+
+    def test_solve_question_forwards_and_demands_working(self):
+        prompt = vision.build_vision_prompt(
+            "take a look at the math problem on my phone and solve it")
+        self.assertIn("math problem", prompt)
+        self.assertIn("showing your working", prompt)
+        self.assertIn("Do not just describe the scene", prompt)
+
+    def test_read_question_demands_text_reading(self):
+        prompt = vision.build_vision_prompt("read the text on the screen")
+        self.assertIn("Read any text", prompt)
+
+    def test_plain_question_forwarded(self):
+        prompt = vision.build_vision_prompt("what am I holding?")
+        self.assertIn("what am I holding?", prompt)
+
+
 if __name__ == "__main__":
     unittest.main()

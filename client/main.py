@@ -557,12 +557,17 @@ class JarvisClient:
             transcribe_frames, self.stt_model, frames, 16000, self.config.language)
         return strip_wake_word(text)
 
-    async def _ask_vision(self):
+    def _snapshot_directory(self):
+        if getattr(self.config, "snapshot_dir", ""):
+            return self.config.snapshot_dir
+        return os.path.join(os.path.dirname(os.path.abspath(__file__)), "snapshots")
+
+    async def _ask_vision(self, user_prompt=""):
         """Capture one webcam frame and POST it to the server's /vision."""
         import json
         import urllib.request
 
-        from vision import VisionCapture, vision_request_body
+        from vision import VisionCapture, build_vision_prompt, save_snapshot, vision_request_body
 
         print("Vision: opening camera...", flush=True)
         try:
@@ -582,12 +587,19 @@ class JarvisClient:
             return f"Vision is unavailable: {exc}"
         if not image:
             return "I could not access the webcam right now."
+        # Keep the frame on disk for debugging a bad description;
+        # a save failure must never break the vision request itself.
+        try:
+            saved = save_snapshot(image, self._snapshot_directory())
+            print(f"Vision: snapshot saved to {saved}", flush=True)
+        except Exception as exc:
+            print(f"Vision: could not save snapshot: {exc}", flush=True)
         # Acknowledge immediately: the vision model takes ~15 s, and
         # silence made users think the prompt had been missed.
         print("Vision: snapshot taken...", flush=True)
         self._queue_speech("Snapshot taken.")
         url = self.config.server_url.replace("ws://", "http://").replace("/ws", "/vision")
-        payload = json.dumps(vision_request_body(image)).encode()
+        payload = json.dumps(vision_request_body(image, build_vision_prompt(user_prompt))).encode()
 
         def _post():
             req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
@@ -758,7 +770,7 @@ class JarvisClient:
                 return
             if self.config.vision_enabled and is_vision_prompt(follow_up):
                 print(f"You: {follow_up}")
-                self._queue_speech(await self._ask_vision())
+                self._queue_speech(await self._ask_vision(follow_up))
                 await self._drain_speech()
                 return
             current = combine_prompts(current, follow_up)
@@ -851,7 +863,7 @@ class JarvisClient:
                         continue
                     print(f"You: {prompt}")
                     if self.config.vision_enabled and is_vision_prompt(prompt):
-                        self._queue_speech(await self._ask_vision())
+                        self._queue_speech(await self._ask_vision(prompt))
                         continue
                     await websocket.send(encode_prompt(prompt))
                     await self._collect_response(websocket, prompt)

@@ -84,7 +84,7 @@ class CollectResponseTests(unittest.TestCase):
         calls = iter(["what do you see?"])
         client._collect_one = lambda ws: asyncio.sleep(0, result=next(calls, ""))
 
-        async def fake_vision():
+        async def fake_vision(_prompt=""):
             spoken.append("Snapshot taken.")
             return "A red door."
 
@@ -802,17 +802,16 @@ class ShutdownTests(unittest.TestCase):
         client._audio_reader_thread.start()
         self.assertEqual(client._read_chunk(), b"\x01\x02" * 1280)
         client._audio_running = False
-        while not client._audio_queue.empty():  # reader keeps filling while running
+        client._audio_stop.set()
+        client._audio_reader_thread.join(timeout=2.0)  # no more refills
+        self.assertFalse(client._audio_reader_thread.is_alive())
+        while not client._audio_queue.empty():
             try:
                 client._audio_queue.get_nowait()
             except Exception:
                 break
-        time.sleep(0.15)  # let the reader notice _audio_running=False
         with self.assertRaises(IOError):
             client._read_chunk()  # ~100 ms poll, not a hang
-        client._audio_stop.set()
-        client._audio_reader_thread.join(timeout=2.0)
-        self.assertFalse(client._audio_reader_thread.is_alive())
 
     def test_close_joins_blocked_reader_before_stream_close(self):
         # Reader blocked in native read: stop_stream wakes it, close()

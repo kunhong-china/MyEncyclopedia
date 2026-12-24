@@ -39,6 +39,9 @@ class ClientConfig:
     vad_max_duration: float = 10.0
     vad_silence_duration: float = 1.0
     vision_enabled: bool = False
+    # Where captured vision frames are saved for debugging ("" =
+    # a `snapshots/` directory next to main.py).
+    snapshot_dir: str = ""
     # TTS: "auto" prefers local engines (piper, then espeak) and only
     # falls back to the online edge-tts service; "piper", "espeak", or
     # "edge" force a single engine. Local first avoids edge-tts 503s.
@@ -82,6 +85,7 @@ def parse_config(env):
         vad_max_duration=_as_float(env, "VAD_MAX_DURATION", 10.0),
         vad_silence_duration=_as_float(env, "VAD_SILENCE_DURATION", 1.0),
         vision_enabled=_as_bool(env, "VISION_ENABLED", False),
+        snapshot_dir=str(env.get("SNAPSHOT_DIR", "")).strip(),
         tts_engine=str(env.get("TTS_ENGINE", "auto")).strip().lower() or "auto",
         tts_voice=str(env.get("TTS_VOICE", "")).strip(),
         piper_voice_path=str(env.get("PIPER_VOICE", "")).strip(),
