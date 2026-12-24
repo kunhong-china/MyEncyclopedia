@@ -1,6 +1,7 @@
 # Python dependencies (pip). System packages are NOT pip packages:
-#   Ubuntu/Linux Mint: sudo apt install portaudio19-dev libasound2-dev mpg123
-#   macOS:            brew install portaudio mpg123
+#   Ubuntu/Linux Mint: sudo apt install python3-venv python3-dev build-essential pkg-config portaudio19-dev libasound2-dev ffmpeg mpg123 espeak-ng
+#   macOS:            brew install portaudio mpg123 espeak-ng ffmpeg
+# (setup.sh installs these for you.)
 openwakeword==0.4.0  # wakeword_model_paths API; unpinned installs broke Model(wakeword_models=...)
 faster-whisper
 # faster-whisper 1.2.1 passes metadata_errors to PyAV, removed in PyAV 17+

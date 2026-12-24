@@ -53,6 +53,18 @@ fi
 setup_server() {
     echo ""
     echo "📦 Setting up server..."
+    if ! command -v go >/dev/null 2>&1; then
+        echo "❌ Go is not installed. server/go.mod requires Go 1.26.1 or newer:"
+        echo "   https://go.dev/dl/  (then re-run ./setup.sh --server)"
+        exit 1
+    fi
+    if ! command -v ollama >/dev/null 2>&1; then
+        echo "⚠️  Ollama not found -- the server will start, but answers need it:"
+        echo "   curl -fsSL https://ollama.com/install.sh | sh && ollama pull muse_512k"
+    fi
+    if ! command -v moli >/dev/null 2>&1; then
+        echo "⚠️  moli not found -- web_search (news pre-warm / live search) will be unavailable."
+    fi
     cd server
 
     if [ ! -f ".env" ]; then
@@ -68,9 +80,50 @@ setup_server() {
     cd ..
 }
 
+
+# Install the OS-level dependencies the pip packages cannot provide:
+# PyAudio is a C extension that needs Python.h (python3-dev), a C
+# compiler (build-essential), and the PortAudio headers
+# (portaudio19-dev). Without them `pip install` dies with a wheel
+# build error. Runs once, before any venv/pip work.
+install_system_dependencies() {
+    echo "📦 Installing system dependencies ..."
+    if command -v apt-get >/dev/null 2>&1; then
+        # Debian / Ubuntu / Linux Mint
+        sudo apt-get update -qq || { echo "❌ apt-get update failed (check network / sudo)."; exit 1; }
+        sudo apt-get install -y python3 python3-venv python3-dev build-essential pkg-config \
+            portaudio19-dev libasound2-dev ffmpeg mpg123 espeak-ng curl git || {
+            echo "❌ System package install failed. Install manually, then re-run:"
+            echo "   sudo apt install -y python3 python3-venv python3-dev build-essential pkg-config portaudio19-dev libasound2-dev ffmpeg mpg123 espeak-ng curl git"
+            exit 1
+        }
+    elif command -v dnf >/dev/null 2>&1; then
+        sudo dnf install -y python3 python3-devel gcc make pkgconf-pkg-config \
+            portaudio-devel alsa-lib-devel ffmpeg mpg123 espeak-ng curl git || {
+            echo "❌ dnf install failed. Install the packages above manually, then re-run."
+            exit 1
+        }
+    elif command -v pacman >/dev/null 2>&1; then
+        sudo pacman -Sy --noconfirm python base-devel portaudio alsa-lib ffmpeg mpg123 espeak-ng curl git || {
+            echo "❌ pacman install failed. Install the packages above manually, then re-run."
+            exit 1
+        }
+    elif command -v brew >/dev/null 2>&1; then
+        brew install portaudio mpg123 espeak-ng ffmpeg || {
+            echo "❌ brew install failed. Install portaudio/mpg123/espeak-ng/ffmpeg manually, then re-run."
+            exit 1
+        }
+    else
+        echo "❌ No supported package manager (apt/dnf/pacman/brew) found."
+        echo "   Install Python 3 + venv, a C compiler, PortAudio, FFmpeg, mpg123 and espeak-ng manually, then re-run."
+        exit 1
+    fi
+}
+
 setup_client() {
     echo ""
     echo "📦 Setting up client..."
+    install_system_dependencies
     cd client
 
     if [ ! -f ".env" ]; then
@@ -79,28 +132,13 @@ setup_client() {
         echo "⚠️  Please edit client/.env with your server IP address"
     fi
 
-    # `python3 -m venv` needs the ensurepip module, which on Debian /
-    # Ubuntu ships separately as python3-venv. A brand-new machine
-    # usually lacks it, and the failure otherwise aborts the script
-    # (set -e) before any venv exists. Install it first when apt is
-    # available; otherwise stop with an actionable message.
-    if ! python3 -c 'import ensurepip, venv' >/dev/null 2>&1; then
-        echo "⚠️  python3-venv is not available (ensurepip missing)."
-        if command -v apt-get >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1; then
-            echo "Installing python3-venv ..."
-            sudo apt-get update -qq && sudo apt-get install -y python3-venv || true
-        fi
-        if ! python3 -c 'import ensurepip, venv' >/dev/null 2>&1; then
-            echo "❌ python3-venv is still not available. Install it first:"
-            echo "   Debian/Ubuntu: sudo apt install python3-venv"
-            echo "   Fedora:        sudo dnf install python3-venv"
-            echo "   macOS:         python3 should bundle venv; reinstall Python if not."
-            exit 1
-        fi
-    fi
-
     # A leftover venv without a working interpreter (e.g. from a
     # failed run) is useless; rebuild it instead of reusing it.
+    if ! python3 -c 'import ensurepip, venv' >/dev/null 2>&1; then
+        echo "❌ python3-venv is still not available after the system install."
+        echo "   Debian/Ubuntu: sudo apt install python3-venv"
+        exit 1
+    fi
     if [ ! -x "venv/bin/python" ]; then
         [ -d venv ] && rm -rf venv
         echo "Creating Python virtual environment..."
@@ -110,22 +148,14 @@ setup_client() {
         }
     fi
 
-    # PyAudio builds from source on some platforms and needs the
-    # PortAudio C library. Best effort only: pip may still have a
-    # wheel, and a failure here should not stop the venv setup.
-    if command -v apt-get >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1; then
-        sudo apt-get install -y -qq portaudio19-dev libasound2-dev mpg123 >/dev/null 2>&1 || \
-            echo "⚠️  Could not install PortAudio system packages (sudo apt install portaudio19-dev libasound2-dev mpg123)"
-    fi
-
     echo "Activating virtual environment and installing dependencies..."
     source venv/bin/activate
     pip install --upgrade pip -q
     if ! pip install -r requirements.txt; then
         echo "❌ pip install failed. PyAudio (in requirements.txt) builds from source"
         echo "   and needs the PortAudio C library headers. Install them, then re-run:"
-        echo "   Debian/Ubuntu: sudo apt install python3-venv portaudio19-dev libasound2-dev mpg123"
-        echo "   Fedora:        sudo dnf install python3-devel portaudio-devel alsa-lib-devel mpg123"
+        echo "   Debian/Ubuntu: sudo apt install python3 python3-venv python3-dev build-essential portaudio19-dev libasound2-dev ffmpeg mpg123 espeak-ng"
+        echo "   Fedora:        sudo dnf install python3 python3-devel gcc make portaudio-devel alsa-lib-devel ffmpeg mpg123 espeak-ng"
         echo "   macOS:         brew install portaudio mpg123"
         exit 1
     fi

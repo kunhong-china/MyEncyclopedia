@@ -81,13 +81,15 @@ fallback (`espeak-ng` is the offline fallback if the Piper voice is
 not downloaded):
 ```bash
 sudo apt-get update && sudo apt-get install -y \
+    python3-venv \
+    python3-dev \
+    build-essential \
+    pkg-config \
     portaudio19-dev \
     libasound2-dev \
     ffmpeg \
     mpg123 \
-    espeak-ng \
-    python3-pip \
-    python3-venv
+    espeak-ng
 ```
 
 `setup.sh` installs the `piper-tts` pip package and downloads the
