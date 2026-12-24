@@ -852,6 +852,20 @@ class ShutdownTests(unittest.TestCase):
         self.assertFalse(reader.is_alive())
         self.assertTrue(stream.closed_after_read_done)
 
+    def test_single_instance_lock_excludes_second_client(self):
+        import os
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"HOME": tmp}):
+                first = client_main._acquire_single_instance_lock()
+                self.assertIsNotNone(first)
+                self.assertIsNone(client_main._acquire_single_instance_lock())
+                first.close()
+                second = client_main._acquire_single_instance_lock()
+                self.assertIsNotNone(second)
+                second.close()
+
     def test_shutdown_cancels_keepalive_and_speech_worker(self):
         client = self._bare_client()
 

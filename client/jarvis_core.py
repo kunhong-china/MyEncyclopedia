@@ -233,6 +233,11 @@ VISION_PHRASES = (
     "see this", "can you see", "what am i holding", "what's in front",
     "what is in front", "show you", "what is this", "what's this",
     "take a photo", "take a picture", "snapshot", "look here",
+    # Real Whisper transcripts are looser than the examples above:
+    # "take a look is your camera", "solve the problem in this picture".
+    # Any mention of looking at a picture/photo/camera means vision.
+    "take a look", "look at", "picture", "photo", "camera",
+    "what is that", "what's that", "describe this", "glance",
 )
 
 def is_vision_prompt(text):

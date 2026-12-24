@@ -6,6 +6,7 @@ websockets) are imported lazily inside the methods that need them, so
 """
 
 import asyncio
+import fcntl
 import os
 import queue
 import signal
@@ -1008,7 +1009,31 @@ class JarvisClient:
             pass
 
 
+def _acquire_single_instance_lock():
+    """Exclusive lock so only one client runs at a time.
+
+    Two clients both wake on the same phrase, both open the mic and
+    camera, and the loser speaks a failure message while the winner
+    answers. Returns the open lock file (keep it referenced for the
+    process lifetime; closing it releases the lock), or None when
+    another instance already holds it.
+    """
+    lock_path = os.path.join(
+        os.path.expanduser("~/.cache"), "jarvis-client.lock")
+    try:
+        os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+        handle = open(lock_path, "w")
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return None
+    return handle
+
+
 async def main():
+    _lock = _acquire_single_instance_lock()
+    if _lock is None:
+        print("Another Jarvis client is already running; exiting.")
+        sys.exit(1)
     client = JarvisClient()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):

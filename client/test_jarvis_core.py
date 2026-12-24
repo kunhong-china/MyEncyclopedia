@@ -252,6 +252,10 @@ class VisionPromptTests(unittest.TestCase):
         for prompt in ["what do you see?", "Hey Jarvis, have a look at this",
                        "look at that", "what am I holding?", "can you see this?"]:
             self.assertTrue(core.is_vision_prompt(prompt), prompt)
+        for prompt in ["could you take a look", "please take a look is your camera",
+                       "Can you solve the problem in this picture?",
+                       "can you look at this", "take a photo of this"]:
+            self.assertTrue(core.is_vision_prompt(prompt), prompt)
     def test_non_vision_prompts(self):
         for prompt in ["what is the weather?", "tell me about China", ""]:
             self.assertFalse(core.is_vision_prompt(prompt), prompt)
