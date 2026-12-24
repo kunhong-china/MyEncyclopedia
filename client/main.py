@@ -11,6 +11,7 @@ import signal
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import uuid
 
@@ -57,6 +58,9 @@ class JarvisClient:
         self._shutdown = None  # asyncio.Event, created in listen_and_process
         self._keepalive_task = None
         self._shutdown_cleaned = False
+        self._closed = False
+        self._active_reads = set()
+        self._reads_lock = threading.Lock()
         self._init_models()
         self._init_audio()
 
@@ -376,6 +380,10 @@ class JarvisClient:
             await asyncio.sleep(0.05)
 
     def _start_audio(self):
+        if getattr(self, "_shutdown_requested", False):
+            return
+        if getattr(self, "stream", None) is None:
+            return
         if not self.stream.is_active():
             self.stream.start_stream()
 
@@ -385,16 +393,59 @@ class JarvisClient:
         Stops the stream and leaves it paused; the next _session starts
         it again after the greeting handshake, so the buffer cannot
         overflow during that wait.
+
+        Stopping is unconditional: an is_active() check races a read
+        blocked in another thread, and stop_stream() on an already
+        stopped stream is harmless. Stopping also unblocks a pending
+        read(), which is what makes shutdown safe (see close()).
         """
+        if getattr(self, "stream", None) is None:
+            return
         try:
-            if self.stream.is_active():
-                self.stream.stop_stream()
+            self.stream.stop_stream()
         except Exception as exc:
             print(f"Could not stop audio stream: {exc}")
 
     def _read_chunk(self):
         # Blocking PyAudio read; run off the event loop in the caller.
         return self.stream.read(1280)  # 80 ms @ 16 kHz, as openwakeword expects
+
+    def _read_chunk_tracked(self):
+        """_read_chunk, recording the calling thread in _active_reads.
+
+        asyncio.to_thread cannot cancel the underlying thread, so a
+        blocked read() would outlive a cancelled session task and
+        touch the stream while close() tears it down -- a native
+        PortAudio crash (core dump) on Ctrl-C. Tracking lets close()
+        wait for in-flight reads to finish after stopping the stream.
+        """
+        active = self.__dict__.setdefault("_active_reads", set())
+        lock = self.__dict__.setdefault("_reads_lock", threading.Lock())
+        with lock:
+            active.add(threading.get_ident())
+        try:
+            return self._read_chunk()
+        finally:
+            with lock:
+                active.discard(threading.get_ident())
+
+    def _wait_for_active_reads(self, timeout=3.0):
+        """Block (synchronously) until no _read_chunk_tracked is running."""
+        active = self.__dict__.get("_active_reads", set())
+        lock = self.__dict__.get("_reads_lock")
+        if not active or lock is None:
+            return
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with lock:
+                if not active:
+                    return
+            time.sleep(0.02)
+
+    def _audio_recovery_allowed(self):
+        """Restarting the stream is wrong once shutdown was requested:
+        the read was stopped on purpose, not overflowed."""
+        return not getattr(self, "_shutdown_requested", False)
 
     async def _record_prompt(self):
         """Collect speech until VAD silence (or max duration), then transcribe."""
@@ -412,11 +463,13 @@ class JarvisClient:
         read_errors = 0
         while True:
             try:
-                chunk = await asyncio.to_thread(self._read_chunk)
+                chunk = await asyncio.to_thread(self._read_chunk_tracked)
             except Exception as exc:
                 # Overflow/closed stream (e.g. another process grabbed
                 # the device): restart and keep recording instead of
                 # crashing the whole session.
+                if not self._audio_recovery_allowed():
+                    raise asyncio.CancelledError
                 print(f"Audio stream error while recording: {exc}; restarting...")
                 self._restart_audio_stream()
                 self._start_audio()
@@ -443,16 +496,20 @@ class JarvisClient:
 
         print("Vision: opening camera...")
         try:
-            capture = VisionCapture()
+            def _capture():
+                capture = VisionCapture()
+                try:
+                    return capture.capture_jpeg_base64()
+                finally:
+                    capture.close()
+
+            # Off the event loop: warm-up retries block for ~2 s, and
+            # blocking here would also delay signal handling.
+            image = await asyncio.to_thread(_capture)
         except Exception as exc:
             # Missing cv2 / no camera must not kill the session.
+            # (CancelledError is a BaseException and propagates.)
             return f"Vision is unavailable: {exc}"
-        try:
-            image = capture.capture_jpeg_base64()
-        except Exception as exc:
-            return f"Vision is unavailable: {exc}"
-        finally:
-            capture.close()
         if not image:
             return "I could not access the webcam right now."
         url = self.config.server_url.replace("ws://", "http://").replace("/ws", "/vision")
@@ -460,7 +517,9 @@ class JarvisClient:
 
         def _post():
             req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            # The vision model thinks before answering; 30 s timed
+            # out on real frames. Match the first-token patience.
+            with urllib.request.urlopen(req, timeout=120) as resp:
                 return json.loads(resp.read())
 
         try:
@@ -526,10 +585,12 @@ class JarvisClient:
         try:
             while True:
                 try:
-                    chunk = await asyncio.to_thread(self._read_chunk)
+                    chunk = await asyncio.to_thread(self._read_chunk_tracked)
                 except Exception as exc:
                     # Overflow/closed stream (mic not drained while
                     # speaking): restart and keep collecting.
+                    if not self._audio_recovery_allowed():
+                        raise asyncio.CancelledError
                     print(f"Audio stream error: {exc}; restarting...")
                     self._restart_audio_stream()
                     self._start_audio()
@@ -661,8 +722,10 @@ class JarvisClient:
             diag_rms_sum = 0
             while True:
                 try:
-                    chunk = await asyncio.to_thread(self._read_chunk)
+                    chunk = await asyncio.to_thread(self._read_chunk_tracked)
                 except Exception as exc:
+                    if not self._audio_recovery_allowed():
+                        raise asyncio.CancelledError
                     print(f"Audio stream error: {exc}; restarting...")
                     self._restart_audio_stream()
                     self._start_audio()
@@ -699,12 +762,23 @@ class JarvisClient:
         """Signal handler entry point: ask the loop to stop cleanly.
 
         Called from loop.add_signal_handler, so it must not do async
-        work itself; it just sets the flag the loop is waiting on.
+        work itself. It sets the flag the loop is waiting on and
+        stops the audio stream synchronously: a mic read blocked in
+        a to_thread worker cannot be cancelled, so stopping the
+        stream is what actually wakes it (and prevents the recovery
+        paths from restarting it).
         """
         if getattr(self, "_shutdown_requested", False):
-            return
+            # Second Ctrl-C while shutting down: do not hang forever
+            # on a wedged native stream; exit now.
+            print("\nForcing exit...")
+            os._exit(130)
         self._shutdown_requested = True
         print("\nShutting down...")
+        try:
+            self._restart_audio_stream()
+        except Exception:
+            pass
         shutdown = getattr(self, "_shutdown", None)
         if shutdown is not None and not shutdown.is_set():
             shutdown.set()
@@ -724,7 +798,9 @@ class JarvisClient:
         """Async teardown: stop speech subprocesses and background tasks.
 
         Idempotent; safe to call after listen_and_process returns.
-        close() then does the synchronous PyAudio teardown.
+        close() then does the synchronous PyAudio teardown. Waits for
+        in-flight mic reads to drain before returning, so close()
+        never closes a stream a worker thread is still reading.
         """
         if getattr(self, "_shutdown_cleaned", False):
             return
@@ -735,6 +811,7 @@ class JarvisClient:
             pass
         await self._stop_background_tasks()
         self._restart_audio_stream()
+        self._wait_for_active_reads()
 
     async def listen_and_process(self):
         """Connect, serve prompts, and reconnect (with delay) on failure.
@@ -764,11 +841,16 @@ class JarvisClient:
                     pass
             if self._shutdown.is_set():
                 if not session.done():
+                    # Stop the stream first so a blocked read() wakes
+                    # and its worker thread exits; cancelling the task
+                    # alone leaves that thread running.
+                    self._restart_audio_stream()
                     session.cancel()
                 try:
                     await session
                 except asyncio.CancelledError:
                     pass
+                self._wait_for_active_reads()
                 break
             if session.cancelled():
                 break
@@ -784,9 +866,27 @@ class JarvisClient:
         print("\nDone.")
 
     def close(self):
+        """Synchronous PyAudio teardown; idempotent.
+
+        Stops the stream and waits for in-flight reads before closing
+        it: closing a stream another thread is reading is what made
+        Ctrl-C segfault inside libportaudio (core dump).
+        """
+        if getattr(self, "_closed", False):
+            return
+        self._closed = True
+        stream = getattr(self, "stream", None)
+        if stream is not None:
+            try:
+                stream.stop_stream()
+            except Exception:
+                pass
+            self._wait_for_active_reads()
+            try:
+                stream.close()
+            except Exception:
+                pass
         try:
-            self.stream.stop_stream()
-            self.stream.close()
             self.p.terminate()
         except Exception:
             pass

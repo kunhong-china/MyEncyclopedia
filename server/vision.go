@@ -64,7 +64,7 @@ func (s *Server) describeImage(req visionRequest) (string, error) {
 			"images":  []string{req.Image},
 		}},
 	})
-	resp, err := s.httpClient.Post(s.ollamaClient.Endpoint+"/api/chat", "application/json", bytes.NewBuffer(payload))
+	resp, err := s.visionHTTPClient.Post(s.ollamaClient.Endpoint+"/api/chat", "application/json", bytes.NewBuffer(payload))
 	if err != nil {
 		return "", fmt.Errorf("vision model unreachable: %w", err)
 	}

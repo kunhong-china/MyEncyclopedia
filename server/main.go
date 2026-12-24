@@ -28,6 +28,7 @@ type Server struct {
 	wikiBase          string
 	visionModel       string
 	httpClient        *http.Client
+	visionHTTPClient  *http.Client
 	moliBin           string
 	webSearchEnabled  bool
 	webSearchLocation string
@@ -43,6 +44,9 @@ func NewServer(ollamaEndpoint, ollamaModel string) *Server {
 		webSearchEnabled:  getEnv("WEB_SEARCH_ENABLED", "true") != "false",
 		webSearchLocation: getEnv("WEB_SEARCH_LOCATION", ""),
 		httpClient:        &http.Client{Timeout: 10 * time.Second},
+		// Vision goes to the (thinking) local model, which answers
+		// far slower than the 10 s wiki fetches httpClient is for.
+		visionHTTPClient: &http.Client{Timeout: 120 * time.Second},
 	}
 }
 

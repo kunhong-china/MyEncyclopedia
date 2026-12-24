@@ -701,6 +701,14 @@ class ShutdownTests(unittest.TestCase):
         client._shutdown_cleaned = False
         return client
 
+    def test_request_shutdown_stops_audio_stream(self):
+        client = self._bare_client()
+        stream = FakeStream(active=True)
+        client.stream = stream
+        client.request_shutdown()
+        self.assertTrue(client._shutdown_requested)
+        self.assertEqual(stream.stops, 1)  # wakes a blocked read()
+
     def test_request_shutdown_cancels_blocked_session_cleanly(self):
         client = self._bare_client()
 
@@ -716,6 +724,65 @@ class ShutdownTests(unittest.TestCase):
             await asyncio.wait_for(listen, timeout=2.0)
 
         asyncio.run(drive())
+
+    def test_ctrl_c_unblocks_blocked_mic_read_without_close_race(self):
+        # Regression: cancelling a task awaiting a blocked PortAudio
+        # read() leaves the worker thread inside the native read, and
+        # close() then closed the stream under it (core dump).
+        # Shutdown must stop the stream first and wait for the read.
+        import threading
+
+        class BlockingStream:
+            def __init__(self):
+                self.stopped = threading.Event()
+                self.closed = False
+                self.read_after_close = False
+
+            def is_active(self):
+                return not self.stopped.is_set()
+
+            def start_stream(self):
+                pass
+
+            def stop_stream(self):
+                self.stopped.set()
+
+            def close(self):
+                self.closed = True
+
+            def read(self, _frames):
+                if self.closed:
+                    self.read_after_close = True
+                self.stopped.wait(timeout=5.0)  # like PortAudio: wakes on stop
+                raise IOError(-9988, "Input stream closed")
+
+        client = self._bare_client()
+        client.stream = BlockingStream()
+        client._active_reads = set()
+        client._reads_lock = threading.Lock()
+
+        async def blocked_read_session():
+            try:
+                await asyncio.to_thread(client._read_chunk_tracked)
+            except Exception:
+                if not client._audio_recovery_allowed():
+                    raise asyncio.CancelledError
+                raise
+
+        client._session = blocked_read_session
+
+        async def drive():
+            listen = asyncio.create_task(client.listen_and_process())
+            await asyncio.sleep(0.2)  # read is now blocked in the worker
+            self.assertTrue(client._active_reads)
+            client.request_shutdown()
+            await asyncio.wait_for(listen, timeout=2.0)
+            client.close()  # must not touch the stream while read runs
+
+        asyncio.run(drive())
+        self.assertTrue(client.stream.closed)
+        self.assertFalse(client.stream.read_after_close)
+        self.assertFalse(client._active_reads)
 
     def test_shutdown_cancels_keepalive_and_speech_worker(self):
         client = self._bare_client()
