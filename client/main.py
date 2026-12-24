@@ -612,9 +612,10 @@ class JarvisClient:
 
         def _post():
             req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
-            # The vision model thinks before answering; 30 s timed
-            # out on real frames. Match the first-token patience.
-            with urllib.request.urlopen(req, timeout=120) as resp:
+            # The vision model thinks before answering (and the
+            # server retries once on an empty response), so allow
+            # for two full model passes.
+            with urllib.request.urlopen(req, timeout=300) as resp:
                 return json.loads(resp.read())
 
         try:

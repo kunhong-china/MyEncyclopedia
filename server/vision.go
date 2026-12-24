@@ -60,6 +60,25 @@ func (s *Server) handleVision(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) describeImage(req visionRequest) (string, error) {
+	// Thinking models occasionally return HTTP 200 with an empty
+	// content field (seen live: 78 s, then a clean 29 s answer for
+	// the same frame). Retry once before surfacing a 502.
+	var lastErr error
+	for attempt := 1; attempt <= 2; attempt++ {
+		description, err := s.describeImageOnce(req)
+		if err == nil {
+			return description, nil
+		}
+		lastErr = err
+		if attempt < 2 {
+			log.Printf("📷 Vision attempt %d failed (%v); retrying...", attempt, err)
+			time.Sleep(2 * time.Second)
+		}
+	}
+	return "", lastErr
+}
+
+func (s *Server) describeImageOnce(req visionRequest) (string, error) {
 	payload, _ := json.Marshal(map[string]any{
 		"model":  s.visionModel,
 		"stream": false,
@@ -81,8 +100,12 @@ func (s *Server) describeImage(req visionRequest) (string, error) {
 		Message struct {
 			Content string `json:"content"`
 		} `json:"message"`
+		Error string `json:"error"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil || decoded.Message.Content == "" {
+		if decoded.Error != "" {
+			return "", fmt.Errorf("vision model error: %s", decoded.Error)
+		}
 		return "", fmt.Errorf("vision model returned an empty response")
 	}
 	return decoded.Message.Content, nil

@@ -58,6 +58,40 @@ func TestVisionForwardsToOllamaChat(t *testing.T) {
 	}
 }
 
+func TestVisionRetriesEmptyResponse(t *testing.T) {
+	calls := 0
+	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		content := ""
+		if calls > 1 {
+			content = "A cat sitting by a window."
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"message": map[string]string{"role": "assistant", "content": content},
+		})
+	}))
+	defer ollama.Close()
+
+	server := NewServer(ollama.URL, "chat-model")
+	server.visionModel = "vision-test"
+	app := httptest.NewServer(newRouter(server, NewScheduler()))
+	defer app.Close()
+
+	resp, err := app.Client().Post(app.URL+"/vision", "application/json", strings.NewReader(`{"image":"QUJD","prompt":"What is this?"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200 after retry", resp.StatusCode)
+	}
+	var out visionResponse
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if out.Description != "A cat sitting by a window." || calls != 2 {
+		t.Fatalf("description=%q calls=%d, want description after 2 calls", out.Description, calls)
+	}
+}
+
 func TestVisionRejectsBadRequest(t *testing.T) {
 	server := NewServer("http://127.0.0.1:1", "m")
 	server.visionModel = "vision-test"
