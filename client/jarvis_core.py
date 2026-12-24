@@ -264,6 +264,23 @@ def is_ack_echo(text):
     return normalized in _ACK_ECHO_PHRASES
 
 
+# Whole-utterance farewells that shut the client down ("Hey Jarvis,
+# bye"). Matched after _record_prompt has stripped the wake word, so
+# only the farewell itself needs to match; anything longer (e.g.
+# "say bye to my cat") is a normal prompt.
+_SHUTDOWN_PHRASES = (
+    "bye", "bye bye", "goodbye", "see you", "see you later",
+    "see you soon", "see you tomorrow",
+)
+
+
+def is_shutdown_prompt(text):
+    """True when the transcript is just a farewell, e.g. 'bye bye'."""
+    normalized = " ".join(
+        (text or "").strip().lower().replace("-", " ").rstrip("!.?").split())
+    return normalized in _SHUTDOWN_PHRASES
+
+
 def encode_prompt(text):
     return json.dumps({"type": "prompt", "content": text})
 

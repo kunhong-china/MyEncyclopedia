@@ -95,6 +95,22 @@ class StatusUITests(unittest.TestCase):
             self.assertNotIn("\x1b[7A", redrawn)
             self.assertEqual(redrawn.count("\n"), 7)
 
+    def test_tty_show_after_invalidate_draws_fresh_below(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stream = FakeTTY()
+            ui = self._make_ui(stream, os.path.join(tmp, "jarvis.log"))
+            ui.show("listening")
+            ui.invalidate()  # external print moved the cursor below
+            stream.seek(0)
+            stream.truncate(0)
+            # Same state, inside the rate limit: must still draw fresh
+            # below the printed text, not redraw over it.
+            ui.show("listening")
+            redrawn = stream.getvalue()
+            self.assertNotIn("\x1b[7A", redrawn)
+            self.assertEqual(redrawn.count("\n"), 7)
+            self.assertIn("[listening] Listening", redrawn)
+
     def test_tty_clear_erases_block(self):
         with tempfile.TemporaryDirectory() as tmp:
             stream = FakeTTY()

@@ -192,7 +192,10 @@ class StatusUI:
                 print(f"[{state}] {detail.strip() or _DEFAULT_LABELS[state]}",
                       file=self._stream, flush=True)
                 return
-            if not changed and now - self._last_draw < self._min_interval:
+            # Skip only when the block is still on screen: after an
+            # external print moved the cursor, the next show must
+            # draw fresh below it even within the rate limit.
+            if not changed and self._lines and now - self._last_draw < self._min_interval:
                 return
             self._state, self._detail = state, detail
             self._last_draw = now
@@ -213,6 +216,17 @@ class StatusUI:
             self._stream.write("".join(out))
             self._stream.flush()
             self._lines = len(lines)
+
+    def invalidate(self):
+        """Mark the drawn block as stale without erasing it.
+
+        Call after printing conversation text below the block: the
+        next :meth:`show` draws a fresh block under the text instead
+        of moving the cursor up and overwriting it. State/detail are
+        kept so dedup still applies.
+        """
+        with self._lock:
+            self._lines = 0
 
     def clear(self):
         """Erase the drawn TTY block and leave the cursor on its

@@ -14,7 +14,7 @@ if [ -f ".env" ]; then
     export $(cat .env | grep -v '^#' | xargs)
 fi
 
-echo "🎙️  Starting Jarvis Client..."
+echo "🎙️ Starting Jarvis Client..."
 echo "🌐 Server: ${JARVIS_SERVER_URL:-ws://localhost:8080/ws}"
 echo "👂 Wake word: ${WAKE_WORD:-jarvis}"
 echo ""

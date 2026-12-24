@@ -243,9 +243,7 @@ func (s *Server) fetchTopSources(ctx context.Context, results []SearchResult) []
 			defer wg.Done()
 			markdown, err := fetchSearchSource(ctx, s.moliBin, pageURL)
 			if err == nil && strings.TrimSpace(markdown) != "" {
-				if len(markdown) > 5000 {
-					markdown = markdown[:5000]
-				}
+				markdown = trimPageMarkdown(markdown, 12000)
 				mu.Lock()
 				pages = append(pages, markdown)
 				mu.Unlock()
@@ -254,6 +252,20 @@ func (s *Server) fetchTopSources(ctx context.Context, results []SearchResult) []
 	}
 	wg.Wait()
 	return pages
+}
+
+// trimPageMarkdown drops leading navigation boilerplate by starting
+// at the first H1 heading, then caps the page. A flat cut from the
+// top loses the actual content: the forecast text sits ~13 KB into
+// the Bureau of Meteorology page, behind its nav menus.
+func trimPageMarkdown(markdown string, max int) string {
+	if idx := strings.Index(markdown, "\n# "); idx >= 0 {
+		markdown = markdown[idx+1:]
+	}
+	if len(markdown) > max {
+		markdown = markdown[:max]
+	}
+	return markdown
 }
 
 // webSearchPrompt returns an LLM prompt augmented with fresh search

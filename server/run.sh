@@ -3,6 +3,7 @@
 
 cd "$(dirname "$0")"
 
+export PATH="$HOME/.local/bin:$PATH"
 if [ -f ".env" ]; then
     export $(cat .env | grep -v '^#' | xargs)
 fi

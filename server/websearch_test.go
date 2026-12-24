@@ -145,3 +145,22 @@ func TestWebSearchPromptFetchesTopSources(t *testing.T) {
 		t.Fatalf("augmented prompt missing fetched source pages: ok=%v got=%s", ok, got)
 	}
 }
+
+func TestTrimPageMarkdownDropsNavBeforeH1(t *testing.T) {
+	nav := strings.Repeat("[nav link](https://example.com)\n", 200)
+	page := nav + "# Eastwood Forecast\n\nPartly cloudy. High 26 degrees.\n"
+	got := trimPageMarkdown(page, 12000)
+	if !strings.HasPrefix(got, "# Eastwood Forecast") {
+		t.Errorf("trimmed page starts with %q, want H1 heading", got[:40])
+	}
+	if !strings.Contains(got, "Partly cloudy. High 26 degrees.") {
+		t.Errorf("trimmed page lost forecast content: %q", got)
+	}
+}
+
+func TestTrimPageMarkdownCapsWithoutHeading(t *testing.T) {
+	got := trimPageMarkdown(strings.Repeat("x", 20000), 100)
+	if len(got) != 100 {
+		t.Errorf("len = %d, want 100", len(got))
+	}
+}

@@ -40,6 +40,7 @@ from jarvis_core import (
     strip_wake_word,
     is_vision_prompt,
     is_ack_echo,
+    is_shutdown_prompt,
     WakeWordDetector,
     espeak_command,
     resolve_piper_voice,
@@ -128,16 +129,16 @@ class JarvisClient:
         if ui is not None:
             ui.show(state, detail)
 
-    def _clear(self):
-        """Erase the status art before printing conversation text.
+    def _invalidate(self):
+        """Mark the status art stale after printing conversation text.
 
-        Prints move the cursor below the block, so a later redraw
-        would otherwise clobber the text. No-op on bare test
-        clients.
+        The art stays on screen as history; the next _show() draws a
+        fresh block below the text instead of moving the cursor up
+        and overwriting it. No-op on bare test clients.
         """
         ui = self.__dict__.get("_ui")
         if ui is not None:
-            ui.clear()
+            ui.invalidate()
 
     def _init_models(self):
         import openwakeword
@@ -731,8 +732,8 @@ class JarvisClient:
         # The WebSocket path prints "Server: ..." as tokens stream in;
         # vision has no streaming, so print the full answer here --
         # otherwise the reply only ever exists as TTS audio.
-        self._clear()
-        print(f"Vision: {render_terminal_latex(description)}", flush=True)
+        self._invalidate()
+        print(f"\nVision: {render_terminal_latex(description)}", flush=True)
         return description
 
     async def _thinking_animation(self, stop_event, status):
@@ -812,10 +813,9 @@ class JarvisClient:
                         self._log(f"Follow-up recording failed: {exc}; continuing to wait...")
                         continue
                     if not follow_up:
-                        self._clear()
-                        print("No speech detected, continuing to wait...")
                         continue
-                    print(f"You: {follow_up}")
+                    self._invalidate()
+                    print(f"\nYou: {follow_up}")
                     await websocket.send(encode_cancel())
                     await self._drain_cancelled_response(websocket)
                     interrupted = True
@@ -847,9 +847,16 @@ class JarvisClient:
                         continue  # empty heartbeat chunk; keep waiting
                     if first_token:
                         stop_event.set()
-                        self._show("speaking")
-                        self._clear()
-                        print("Server: ", end="", flush=True)
+                        # Stop the animation before printing: a show()
+                        # racing the print would draw a fresh block
+                        # on top of the "Server:" line and garble it.
+                        animation.cancel()
+                        try:
+                            await animation
+                        except asyncio.CancelledError:
+                            pass
+                        self._invalidate()
+                        print("\nServer: ", end="", flush=True)
                     print(data.get("content", ""), end="", flush=True)
                     first_token = False
                     for sentence in buffer.feed(data.get("content", "")):
@@ -861,8 +868,6 @@ class JarvisClient:
                 await animation
             except asyncio.CancelledError:
                 pass
-            if first_token:
-                pass  # status UI keeps its last frame; nothing to erase
         # Flush the tail only on a completed response; an interrupted
         # partial answer is discarded in favour of the combined prompt.
         if not interrupted:
@@ -890,15 +895,22 @@ class JarvisClient:
             if not follow_up:
                 await self._drain_speech()
                 return
+            if is_shutdown_prompt(follow_up):
+                self._invalidate()
+                print(f"\nYou: {follow_up}")
+                self._queue_speech("Goodbye! See you soon.")
+                await self._drain_speech()
+                self.request_shutdown()
+                return
             if self.config.vision_enabled and is_vision_prompt(follow_up):
-                self._clear()
-                print(f"You: {follow_up}")
+                self._invalidate()
+                print(f"\nYou: {follow_up}")
                 self._queue_speech(await self._ask_vision(follow_up))
                 await self._drain_speech()
                 return
             current = combine_prompts(current, follow_up)
-            self._clear()
-            print(f"Interrupted; combined prompt: {current}")
+            self._invalidate()
+            print(f"\nInterrupted; combined prompt: {current}")
             await websocket.send(encode_prompt(current))
 
     async def _keepalive(self, websocket):
@@ -929,8 +941,8 @@ class JarvisClient:
             try:
                 data = parse_message(await asyncio.wait_for(websocket.recv(), timeout=2.0))
                 if data and data.get("type") in ("response_token", "system_info"):
-                    self._clear()
-                    print(f"Server: {data.get('content', '')}")
+                    self._invalidate()
+                    print(f"\nServer: {data.get('content', '')}")
                     self._queue_speech(data.get("content", ""))
             except asyncio.TimeoutError:
                 pass
@@ -987,20 +999,25 @@ class JarvisClient:
                     prompt = await self._record_prompt()
                     detector.reset()
                     if not prompt:
-                        self._clear()
-                        print("No speech detected, listening again...")
                         continue
                     if is_ack_echo(prompt):
-                        self._clear()
-                        print("Ignoring snapshot acknowledgement echo.")
+                        self._invalidate()
+                        print("\nIgnoring snapshot acknowledgement echo.")
                         continue
-                    self._clear()
-                    print(f"You: {prompt}")
+                    self._invalidate()
+                    print(f"\nYou: {prompt}")
+                    if is_shutdown_prompt(prompt):
+                        self._queue_speech("Goodbye! See you soon.")
+                        await self._drain_speech()
+                        self.request_shutdown()
+                        return
                     if self.config.vision_enabled and is_vision_prompt(prompt):
                         self._queue_speech(await self._ask_vision(prompt))
                         continue
                     await websocket.send(encode_prompt(prompt))
                     await self._collect_response(websocket, prompt)
+                    if getattr(self, "_shutdown_requested", False):
+                        return  # goodbye / Ctrl-C during the response
 
     def _speech_is_active(self):
         """True while the speech worker is playing or has queued text."""
@@ -1114,8 +1131,8 @@ class JarvisClient:
                 await asyncio.wait_for(self._shutdown.wait(), timeout=self.config.reconnect_delay)
             except asyncio.TimeoutError:
                 pass
-        self._clear()
-        print("Done.")
+        self._invalidate()
+        print("\nDone.")
 
     def close(self):
         """Synchronous PyAudio teardown; idempotent.

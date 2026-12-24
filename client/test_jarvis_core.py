@@ -308,6 +308,15 @@ class VisionPromptTests(unittest.TestCase):
         for prompt in ["Snapshot taken. So what's this?", "what do you see?", ""]:
             self.assertFalse(core.is_ack_echo(prompt), prompt)
 
+    def test_shutdown_phrases(self):
+        for prompt in ["bye", "Bye!", "bye bye", "Bye-bye!", "goodbye",
+                       "see you", "See you later.", "see you soon",
+                       "see you tomorrow"]:
+            self.assertTrue(core.is_shutdown_prompt(prompt), prompt)
+        for prompt in ["say bye to my cat", "bye, what time is it?",
+                       "see you in the morning", "what is the weather?", ""]:
+            self.assertFalse(core.is_shutdown_prompt(prompt), prompt)
+
 
 class LanguageTests(unittest.TestCase):
     def test_normalize_language(self):
