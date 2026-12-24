@@ -614,7 +614,12 @@ class JarvisClient:
             return f"Vision is unavailable: {exc}"
         if data.get("error"):
             return f"Vision is unavailable: {data['error']}"
-        return data.get("description", "I could not see anything.")
+        description = data.get("description", "I could not see anything.")
+        # The WebSocket path prints "Server: ..." as tokens stream in;
+        # vision has no streaming, so print the full answer here --
+        # otherwise the reply only ever exists as TTS audio.
+        print(f"Vision: {description}", flush=True)
+        return description
 
     @staticmethod
     async def _thinking_animation(stop_event, status):
