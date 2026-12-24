@@ -247,6 +247,16 @@ class StripWakeWordTests(unittest.TestCase):
         self.assertEqual(core.strip_wake_word(""), "")
 
 
+class VisionPromptTests(unittest.TestCase):
+    def test_vision_phrases(self):
+        for prompt in ["what do you see?", "Hey Jarvis, have a look at this",
+                       "look at that", "what am I holding?", "can you see this?"]:
+            self.assertTrue(core.is_vision_prompt(prompt), prompt)
+    def test_non_vision_prompts(self):
+        for prompt in ["what is the weather?", "tell me about China", ""]:
+            self.assertFalse(core.is_vision_prompt(prompt), prompt)
+
+
 class LanguageTests(unittest.TestCase):
     def test_normalize_language(self):
         for value in ("zh", "ZH", "zh-CN", "zh_cn", "chinese", "mandarin", "中文"):

@@ -77,6 +77,50 @@ class VisionTests(unittest.TestCase):
     def test_request_body_defaults(self):
         self.assertEqual(vision.vision_request_body("QUJD")["prompt"], "Describe what you can see.")
 
+    def test_capture_retries_until_camera_warms_up(self):
+        import sys, types
+        import base64 as b64
+        reads = {"n": 0}
+        class FakeCapture:
+            def isOpened(self): return True
+            def read(self):
+                reads["n"] += 1
+                if reads["n"] < 3:
+                    return False, None
+                return True, object()
+            def release(self): pass
+        fake = types.ModuleType("cv2")
+        fake.VideoCapture = lambda index: FakeCapture()
+        class _Encoded:
+            def tobytes(self): return b"\xff\xd8fake"
+        fake.imencode = lambda ext, frame: (True, _Encoded())
+        old = sys.modules.get("cv2")
+        sys.modules["cv2"] = fake
+        try:
+            got = vision.VisionCapture().capture_jpeg_base64(attempts=5, interval=0.0)
+        finally:
+            if old is None: sys.modules.pop("cv2", None)
+            else: sys.modules["cv2"] = old
+        self.assertEqual(got, b64.b64encode(b"\xff\xd8fake").decode())
+        self.assertEqual(reads["n"], 3)
+
+    def test_capture_returns_none_when_camera_never_opens(self):
+        import sys, types
+        class FakeCapture:
+            def isOpened(self): return False
+            def read(self): return False, None
+            def release(self): pass
+        fake = types.ModuleType("cv2")
+        fake.VideoCapture = lambda index: FakeCapture()
+        fake.imencode = lambda ext, frame: (False, None)
+        old = sys.modules.get("cv2")
+        sys.modules["cv2"] = fake
+        try:
+            self.assertIsNone(vision.VisionCapture().capture_jpeg_base64(attempts=2, interval=0.0))
+        finally:
+            if old is None: sys.modules.pop("cv2", None)
+            else: sys.modules["cv2"] = old
+
 
 if __name__ == "__main__":
     unittest.main()

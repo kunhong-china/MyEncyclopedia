@@ -6,6 +6,7 @@ cv2 lazily so normal audio-only runs never need it.
 
 import base64
 import json
+import time
 
 
 def frame_to_base64(jpeg_bytes):
@@ -27,14 +28,23 @@ class VisionCapture:
         self._cv2 = cv2
         self._capture = cv2.VideoCapture(device_index)
 
-    def capture_jpeg_base64(self):
-        ok, frame = self._capture.read()
-        if not ok or frame is None:
-            return None
-        ok, encoded = self._cv2.imencode(".jpg", frame)
-        if not ok:
-            return None
-        return frame_to_base64(encoded.tobytes())
+    def capture_jpeg_base64(self, attempts=10, interval=0.2):
+        # Cameras need a moment to warm up after opening; a single
+        # immediate read() usually returns ok=False even when the
+        # device is fine, so retry instead of giving up.
+        for _ in range(attempts):
+            if hasattr(self._capture, "isOpened") and not self._capture.isOpened():
+                time.sleep(interval)
+                continue
+            ok, frame = self._capture.read()
+            if ok and frame is not None:
+                ok, encoded = self._cv2.imencode(".jpg", frame)
+                if ok:
+                    return frame_to_base64(encoded.tobytes())
+            time.sleep(interval)
+        return None
 
     def close(self):
-        self._capture.release()
+        capture = getattr(self, "_capture", None)
+        if capture is not None:
+            capture.release()

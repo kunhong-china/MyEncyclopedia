@@ -691,3 +691,47 @@ class ThinkingIndicatorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ShutdownTests(unittest.TestCase):
+    def _bare_client(self):
+        client = object.__new__(client_main.JarvisClient)
+        client.config = client_main.parse_config({"RECONNECT_DELAY": "0.1"})
+        client._shutdown = None
+        client._keepalive_task = None
+        client._shutdown_cleaned = False
+        return client
+
+    def test_request_shutdown_cancels_blocked_session_cleanly(self):
+        client = self._bare_client()
+
+        async def blocked_session():
+            await asyncio.Future()  # never completes on its own
+
+        client._session = blocked_session
+
+        async def drive():
+            listen = asyncio.create_task(client.listen_and_process())
+            await asyncio.sleep(0.05)
+            client.request_shutdown()
+            await asyncio.wait_for(listen, timeout=2.0)
+
+        asyncio.run(drive())
+
+    def test_shutdown_cancels_keepalive_and_speech_worker(self):
+        client = self._bare_client()
+
+        async def never():
+            await asyncio.Future()
+
+        async def run():
+            keepalive = asyncio.create_task(never())
+            worker = asyncio.create_task(never())
+            client._keepalive_task = keepalive
+            client._speech_state()["worker"] = worker
+            await client.shutdown()
+            await client.shutdown()  # idempotent
+            return keepalive, worker
+
+        keepalive, worker = asyncio.run(run())
+        self.assertTrue(keepalive.done())
+        self.assertTrue(worker.done())

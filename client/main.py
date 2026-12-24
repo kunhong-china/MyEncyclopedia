@@ -7,6 +7,7 @@ websockets) are imported lazily inside the methods that need them, so
 
 import asyncio
 import os
+import signal
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,7 @@ from jarvis_core import (
     player_commands,
     piper_command,
     strip_wake_word,
+    is_vision_prompt,
     WakeWordDetector,
     espeak_command,
     resolve_piper_voice,
@@ -52,6 +54,9 @@ CONFIG: ClientConfig = parse_config(os.environ)
 class JarvisClient:
     def __init__(self, config=CONFIG):
         self.config = config
+        self._shutdown = None  # asyncio.Event, created in listen_and_process
+        self._keepalive_task = None
+        self._shutdown_cleaned = False
         self._init_models()
         self._init_audio()
 
@@ -436,9 +441,16 @@ class JarvisClient:
 
         from vision import VisionCapture, vision_request_body
 
-        capture = VisionCapture()
+        print("Vision: opening camera...")
+        try:
+            capture = VisionCapture()
+        except Exception as exc:
+            # Missing cv2 / no camera must not kill the session.
+            return f"Vision is unavailable: {exc}"
         try:
             image = capture.capture_jpeg_base64()
+        except Exception as exc:
+            return f"Vision is unavailable: {exc}"
         finally:
             capture.close()
         if not image:
@@ -628,7 +640,7 @@ class JarvisClient:
             # Application-level keepalive: the server drops connections
             # idle for 5 minutes, and listening sends nothing. The task
             # exits on its own when the connection closes.
-            asyncio.create_task(self._keepalive(websocket))
+            self._keepalive_task = asyncio.create_task(self._keepalive(websocket))
             # Optional cached briefing pushed on connect.
             try:
                 data = parse_message(await asyncio.wait_for(websocket.recv(), timeout=2.0))
@@ -677,24 +689,98 @@ class JarvisClient:
                         print("No speech detected, listening again...")
                         continue
                     print(f"You: {prompt}")
-                    if self.config.vision_enabled and "what do you see" in prompt.lower():
+                    if self.config.vision_enabled and is_vision_prompt(prompt):
                         self._queue_speech(await self._ask_vision())
                         continue
                     await websocket.send(encode_prompt(prompt))
                     await self._collect_response(websocket, prompt)
 
-    async def listen_and_process(self):
-        """Connect, serve prompts, and reconnect (with delay) on failure."""
-        while True:
+    def request_shutdown(self):
+        """Signal handler entry point: ask the loop to stop cleanly.
+
+        Called from loop.add_signal_handler, so it must not do async
+        work itself; it just sets the flag the loop is waiting on.
+        """
+        if getattr(self, "_shutdown_requested", False):
+            return
+        self._shutdown_requested = True
+        print("\nShutting down...")
+        shutdown = getattr(self, "_shutdown", None)
+        if shutdown is not None and not shutdown.is_set():
+            shutdown.set()
+
+    async def _stop_background_tasks(self):
+        """Cancel the keepalive task (if any) and wait for it to die."""
+        task = getattr(self, "_keepalive_task", None)
+        self._keepalive_task = None
+        if task is not None and not task.done():
+            task.cancel()
             try:
-                await self._session()
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    async def shutdown(self):
+        """Async teardown: stop speech subprocesses and background tasks.
+
+        Idempotent; safe to call after listen_and_process returns.
+        close() then does the synchronous PyAudio teardown.
+        """
+        if getattr(self, "_shutdown_cleaned", False):
+            return
+        self._shutdown_cleaned = True
+        try:
+            await self._cancel_speech(timeout=3.0)
+        except Exception:
+            pass
+        await self._stop_background_tasks()
+        self._restart_audio_stream()
+
+    async def listen_and_process(self):
+        """Connect, serve prompts, and reconnect (with delay) on failure.
+
+        The session runs as a task so a shutdown request (SIGINT/SIGTERM
+        via request_shutdown, or a stray KeyboardInterrupt) can cancel
+        it and let `async with connect` close the socket cleanly,
+        instead of the event loop tearing down pending tasks.
+        """
+        self._shutdown = asyncio.Event()
+        self._shutdown_requested = False
+        while not self._shutdown.is_set():
+            session = asyncio.create_task(self._session())
+            shutdown_wait = asyncio.create_task(self._shutdown.wait())
+            try:
+                await asyncio.wait(
+                    {session, shutdown_wait},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
             except KeyboardInterrupt:
-                print("\nJarvis shutdown requested...")
+                self.request_shutdown()
+            finally:
+                shutdown_wait.cancel()
+                try:
+                    await shutdown_wait
+                except asyncio.CancelledError:
+                    pass
+            if self._shutdown.is_set():
+                if not session.done():
+                    session.cancel()
+                try:
+                    await session
+                except asyncio.CancelledError:
+                    pass
                 break
-            except Exception as exc:
-                print(f"Connection error: {exc}. Reconnecting in {self.config.reconnect_delay}s...")
-                self._restart_audio_stream()
-                await asyncio.sleep(self.config.reconnect_delay)
+            if session.cancelled():
+                break
+            exc = session.exception()
+            if exc is None:
+                break
+            print(f"Connection error: {exc}. Reconnecting in {self.config.reconnect_delay}s...")
+            self._restart_audio_stream()
+            try:
+                await asyncio.wait_for(self._shutdown.wait(), timeout=self.config.reconnect_delay)
+            except asyncio.TimeoutError:
+                pass
         print("\nDone.")
 
     def close(self):
@@ -708,6 +794,12 @@ class JarvisClient:
 
 async def main():
     client = JarvisClient()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, client.request_shutdown)
+        except (NotImplementedError, RuntimeError):
+            pass  # fall back to the KeyboardInterrupt handler below
     try:
         await client.listen_and_process()
     except KeyboardInterrupt:
@@ -716,6 +808,7 @@ async def main():
         print(f"Fatal error: {exc}")
         sys.exit(1)
     finally:
+        await client.shutdown()
         client.close()
 
 

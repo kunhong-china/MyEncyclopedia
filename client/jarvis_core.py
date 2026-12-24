@@ -228,6 +228,18 @@ def transcribe_frames(transcriber, frames, sample_rate=16000, language="en"):
     return " ".join(parts).strip()
 
 
+VISION_PHRASES = (
+    "what do you see", "look at this", "look at that", "have a look",
+    "see this", "can you see", "what am i holding", "what's in front",
+    "what is in front", "show you",
+)
+
+def is_vision_prompt(text):
+    """True when the transcript asks Jarvis to look at the camera."""
+    lower = (text or "").strip().lower()
+    return any(phrase in lower for phrase in VISION_PHRASES)
+
+
 def encode_prompt(text):
     return json.dumps({"type": "prompt", "content": text})
 
