@@ -13,6 +13,8 @@ type OllamaRequest struct {
 	Model  string `json:"model"`
 	Prompt string `json:"prompt"`
 	Stream bool   `json:"stream"`
+	// System is the agent's identity/persona prompt; empty omits it.
+	System string `json:"system,omitempty"`
 }
 
 type OllamaResponse struct {
@@ -23,12 +25,16 @@ type OllamaResponse struct {
 type OllamaClient struct {
 	Endpoint string
 	Model    string
+	// SystemPrompt is sent as the system prompt on every request
+	// (see system_prompt.go); empty means no system prompt.
+	SystemPrompt string
 }
 
-func NewOllamaClient(endpoint, model string) *OllamaClient {
+func NewOllamaClient(endpoint, model, systemPrompt string) *OllamaClient {
 	return &OllamaClient{
-		Endpoint: endpoint,
-		Model:    model,
+		Endpoint:     endpoint,
+		Model:        model,
+		SystemPrompt: systemPrompt,
 	}
 }
 
@@ -44,6 +50,7 @@ func (c *OllamaClient) Generate(ctx context.Context, prompt string, tokenChan ch
 		Model:  c.Model,
 		Prompt: prompt,
 		Stream: true,
+		System: c.SystemPrompt,
 	}
 
 	jsonBody, _ := json.Marshal(reqBody)

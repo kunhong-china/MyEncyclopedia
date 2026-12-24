@@ -36,7 +36,7 @@ type Server struct {
 
 func NewServer(ollamaEndpoint, ollamaModel string) *Server {
 	return &Server{
-		ollamaClient:      NewOllamaClient(ollamaEndpoint, ollamaModel),
+		ollamaClient:      NewOllamaClient(ollamaEndpoint, ollamaModel, systemPromptFromEnv(time.Now())),
 		clients:           make(map[*websocket.Conn]bool),
 		wikiBase:          getEnv("WIKIPEDIA_BASE", "https://en.wikipedia.org"),
 		visionModel:       getEnv("VISION_MODEL", ""),

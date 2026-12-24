@@ -26,7 +26,7 @@ func TestGenerateStreamsTokensInOrder(t *testing.T) {
 	}))
 	defer ollama.Close()
 
-	client := NewOllamaClient(ollama.URL, "test-model")
+	client := NewOllamaClient(ollama.URL, "test-model", "")
 	tokenChan := make(chan string, 8)
 	errChan := make(chan error, 1)
 	go client.Generate(context.Background(), "hi", tokenChan, errChan)
@@ -56,7 +56,7 @@ func TestGenerateReportsConnectionErrorAndClosesChannel(t *testing.T) {
 	endpoint := ollama.URL
 	ollama.Close() // now unreachable
 
-	client := NewOllamaClient(endpoint, "test-model")
+	client := NewOllamaClient(endpoint, "test-model", "")
 	tokenChan := make(chan string, 4)
 	errChan := make(chan error, 1)
 	go client.Generate(context.Background(), "hi", tokenChan, errChan)
@@ -91,7 +91,7 @@ func TestGenerateStopsOnContextCancel(t *testing.T) {
 	defer ollama.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	client := NewOllamaClient(ollama.URL, "test-model")
+	client := NewOllamaClient(ollama.URL, "test-model", "")
 	tokenChan := make(chan string, 8)
 	errChan := make(chan error, 1)
 	go client.Generate(ctx, "hi", tokenChan, errChan)
@@ -116,5 +116,30 @@ func TestGenerateStopsOnContextCancel(t *testing.T) {
 		case <-deadline:
 			t.Fatal("Generate did not return promptly after cancel")
 		}
+	}
+}
+
+func TestGenerateSendsSystemPrompt(t *testing.T) {
+	var got OllamaRequest
+	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_ = json.NewEncoder(w).Encode(OllamaResponse{Response: "ok", Done: true})
+	}))
+	defer ollama.Close()
+
+	client := NewOllamaClient(ollama.URL, "test-model", "You are Jarvis.")
+	tokenChan := make(chan string, 4)
+	errChan := make(chan error, 1)
+	go client.Generate(context.Background(), "hi", tokenChan, errChan)
+	for range tokenChan {
+	}
+	select {
+	case err := <-errChan:
+		t.Fatalf("unexpected error: %v", err)
+	default:
+	}
+	if got.System != "You are Jarvis." {
+		t.Errorf("system = %q, want %q", got.System, "You are Jarvis.")
 	}
 }

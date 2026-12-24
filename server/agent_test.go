@@ -52,7 +52,7 @@ func TestChatWithToolsParsesObjectAndStringArguments(t *testing.T) {
 	]},"done":true}`, nil)
 	defer ollama.Close()
 
-	calls, err := NewOllamaClient(ollama.URL, "test").ChatWithTools(context.Background(), "weather and maths?")
+	calls, err := NewOllamaClient(ollama.URL, "test", "").ChatWithTools(context.Background(), "weather and maths?")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestChatWithToolsParsesObjectAndStringArguments(t *testing.T) {
 func TestChatWithToolsNoCalls(t *testing.T) {
 	ollama := chatMock(t, `{"message":{"role":"assistant","content":"ha ha"},"done":true}`, nil)
 	defer ollama.Close()
-	calls, err := NewOllamaClient(ollama.URL, "test").ChatWithTools(context.Background(), "Tell me a joke")
+	calls, err := NewOllamaClient(ollama.URL, "test", "").ChatWithTools(context.Background(), "Tell me a joke")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestChatWithToolsHTTPError(t *testing.T) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
 	defer ollama.Close()
-	if _, err := NewOllamaClient(ollama.URL, "test").ChatWithTools(context.Background(), "hi"); err == nil {
+	if _, err := NewOllamaClient(ollama.URL, "test", "").ChatWithTools(context.Background(), "hi"); err == nil {
 		t.Error("expected error on HTTP 500")
 	}
 }
@@ -294,7 +294,7 @@ func TestChatWithToolsStopsOnContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := NewOllamaClient(ollama.URL, "test").ChatWithTools(ctx, "hi")
+		_, err := NewOllamaClient(ollama.URL, "test", "").ChatWithTools(ctx, "hi")
 		done <- err
 	}()
 	time.Sleep(200 * time.Millisecond)
@@ -306,5 +306,28 @@ func TestChatWithToolsStopsOnContextCancel(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("ChatWithTools did not return after context cancel")
+	}
+}
+
+func TestChatWithToolsSendsSystemMessageFirst(t *testing.T) {
+	var got chatRequest
+	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"message":{"role":"assistant","content":""},"done":true}`))
+	}))
+	defer ollama.Close()
+
+	if _, err := NewOllamaClient(ollama.URL, "test", "You are Jarvis.").ChatWithTools(context.Background(), "hi"); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Messages) != 2 {
+		t.Fatalf("messages = %+v, want system + user", got.Messages)
+	}
+	if got.Messages[0].Role != "system" || got.Messages[0].Content != "You are Jarvis." {
+		t.Errorf("first message = %+v, want system persona", got.Messages[0])
+	}
+	if got.Messages[1].Role != "user" || got.Messages[1].Content != "hi" {
+		t.Errorf("second message = %+v, want user prompt", got.Messages[1])
 	}
 }

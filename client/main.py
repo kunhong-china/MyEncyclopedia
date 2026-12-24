@@ -6,6 +6,7 @@ websockets) are imported lazily inside the methods that need them, so
 """
 
 import asyncio
+import contextlib
 import fcntl
 import os
 import queue
@@ -16,6 +17,7 @@ import sys
 import threading
 import time
 import uuid
+import warnings
 
 from jarvis_core import (
     ClientConfig,
@@ -59,6 +61,33 @@ except ImportError:  # pragma: no cover - dotenv is in requirements.txt
 from terminal_ui import StatusUI
 
 CONFIG: ClientConfig = parse_config(os.environ)
+
+
+@contextlib.contextmanager
+def _silence_stderr():
+    """Redirect fd 2 to /dev/null for the duration of the block.
+
+    libasound writes its PCM probing warnings ("unable to open
+    slave", "Unknown PCM ...") straight to fd 2, bypassing Python's
+    logging; silencing the descriptor during PyAudio setup keeps
+    them out of the terminal. No-op if the descriptor cannot be
+    duplicated.
+    """
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        saved = os.dup(2)
+    except OSError:
+        yield
+        return
+    try:
+        os.dup2(devnull, 2)
+        yield
+    finally:
+        try:
+            os.dup2(saved, 2)
+        finally:
+            os.close(saved)
+            os.close(devnull)
 
 
 class JarvisClient:
@@ -124,17 +153,19 @@ class JarvisClient:
         model_path = openwakeword.models[registry_name]["model_path"]
         # predict() returns scores keyed by the ONNX file stem.
         self.wake_word_key = os.path.basename(model_path)[:-len(".onnx")]
-        print(f"Loading wake-word model '{registry_name}' ({self.wake_word_key})...")
-        self.oww_model = Model(wakeword_model_paths=[model_path])
-        print(f"Loading Whisper '{self.config.stt_model_size}' model...")
+        self._log(f"Loading wake-word model '{registry_name}' ({self.wake_word_key})...")
+        with warnings.catch_warnings():
+            # onnxruntime warns about unavailable providers (e.g.
+            # CUDA on this CPU-only client); harmless, keep it out
+            # of the terminal.
+            warnings.filterwarnings("ignore", category=UserWarning)
+            self.oww_model = Model(wakeword_model_paths=[model_path])
+        self._log(f"Loading Whisper '{self.config.stt_model_size}' model...")
         self.stt_model = WhisperModel(self.config.stt_model_size, device="cpu", compute_type="int8")
 
     def _init_audio(self):
         import pyaudio
 
-        self.p = pyaudio.PyAudio()
-        infos = [self.p.get_device_info_by_index(i) for i in range(self.p.get_device_count())]
-        index = select_input_device(infos)
         # Open paused: _session starts the stream only after the greeting
         # handshake, otherwise stale chunks pile up in _audio_queue
         # while waiting for the server's first message.
@@ -144,12 +175,18 @@ class JarvisClient:
         # the stream (see close()). A PortAudio stream_callback was
         # tried and rejected: this PyAudio build raises SystemError
         # on Python 3.14 when a callback stream starts.
-        self.stream = self.p.open(
-            format=pyaudio.paInt16, channels=1, rate=16000,
-            input=True, frames_per_buffer=1280, input_device_index=index,
-            start=False,
-        )
-        print(f"Using audio input device: {infos[index]['name']}")
+        # libasound probes several PCM configurations while
+        # initialising and logs the failures to fd 2; hide them.
+        with _silence_stderr():
+            self.p = pyaudio.PyAudio()
+            infos = [self.p.get_device_info_by_index(i) for i in range(self.p.get_device_count())]
+            index = select_input_device(infos)
+            self.stream = self.p.open(
+                format=pyaudio.paInt16, channels=1, rate=16000,
+                input=True, frames_per_buffer=1280, input_device_index=index,
+                start=False,
+            )
+        self._log(f"Using audio input device: {infos[index]['name']}")
         if getattr(self, "_audio_reader_thread", None) is None or not self._audio_reader_thread.is_alive():
             self._audio_reader_thread = threading.Thread(
                 target=self._audio_reader, name="audio-reader", daemon=True)
@@ -508,7 +545,8 @@ class JarvisClient:
                             aq.get_nowait()
                         except Exception:
                             break
-                self.stream.start_stream()
+                with _silence_stderr():
+                    self.stream.start_stream()
                 self._audio_running = True
         except Exception as exc:
             # A PyAudio start failure (e.g. device busy while the TTS

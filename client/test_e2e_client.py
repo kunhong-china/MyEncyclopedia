@@ -751,6 +751,33 @@ class ThinkingIndicatorTests(unittest.TestCase):
         self.assertEqual(spoken, ["Hello world."])
 
 
+class SilenceStderrTests(unittest.TestCase):
+    def test_hides_fd2_writes_and_restores(self):
+        import select
+        read_fd, write_fd = os.pipe()
+        saved = os.dup(2)
+        try:
+            os.dup2(write_fd, 2)
+            with client_main._silence_stderr():
+                os.write(2, b"hidden\n")
+            os.write(2, b"visible\n")
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
+            os.close(write_fd)
+        chunks = b""
+        while True:
+            ready, _, _ = select.select([read_fd], [], [], 0.2)
+            if not ready:
+                break
+            data = os.read(read_fd, 4096)
+            if not data:
+                break
+            chunks += data
+        os.close(read_fd)
+        self.assertEqual(chunks, b"visible\n")
+
+
 if __name__ == "__main__":
     unittest.main()
 
