@@ -132,9 +132,20 @@ setup_client() {
         echo "⚠️  Please edit client/.env with your server IP address"
     fi
 
+    # The default python3 may be too new for some wheels
+    # (onnxruntime, via openwakeword, has no Python 3.15 wheel).
+    # Prefer a known-good interpreter when one is installed.
+    PYTHON_BIN="python3"
+    for candidate in python3.12 python3.13; do
+        if command -v "$candidate" >/dev/null 2>&1; then
+            PYTHON_BIN="$candidate"
+            break
+        fi
+    done
+
     # A leftover venv without a working interpreter (e.g. from a
     # failed run) is useless; rebuild it instead of reusing it.
-    if ! python3 -c 'import ensurepip, venv' >/dev/null 2>&1; then
+    if ! "$PYTHON_BIN" -c 'import ensurepip, venv' >/dev/null 2>&1; then
         echo "❌ python3-venv is still not available after the system install."
         echo "   Debian/Ubuntu: sudo apt install python3-venv"
         exit 1
@@ -142,7 +153,7 @@ setup_client() {
     if [ ! -x "venv/bin/python" ]; then
         [ -d venv ] && rm -rf venv
         echo "Creating Python virtual environment..."
-        python3 -m venv venv || {
+        "$PYTHON_BIN" -m venv venv || {
             echo "❌ Failed to create venv. Ensure python3-venv is installed (see above)."
             exit 1
         }
